@@ -37,10 +37,12 @@ prerequisites:
   - light.front_exterior
   - light.guest_hallway_sconces
   - light.kitchen_island_lights
+  - light.kitchen_overhead_lights
   - light.kitchenette
   - light.living_room
   - light.loft
   - light.master_bedroom
+  - light.north_deck
   - light.office
   - light.office_task
   - light.playroom
@@ -87,9 +89,7 @@ prerequisites:
   - sensor.rack_inlet_fan_air
   - sensor.rack_interior
   - sensor.rack_outlet_fan_air
-  - switch.kitchen
   - switch.kitchen_undercabinet
-  - switch.north_deck
   - vacuum.example_main_floor
   - weather.openweathermap
 support_packages: []
