@@ -102,6 +102,11 @@ cameras:
     zones:
       driveway:
         coordinates: 0.22,0.5,0.64,0.5,0.64,0.6,0.4,0.661,0.22,0.649
+        # Frames (about 10 s at the default 5 fps) an object must stay in the
+        # zone to count. Frigate sometimes boxes two cars parked at the left of
+        # the driveway as one, for a few seconds at a time, and that box lands
+        # inside the zone; each one was a new Alert.
+        inertia: 50
         objects:
           - car
           - person

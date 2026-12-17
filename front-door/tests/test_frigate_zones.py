@@ -94,3 +94,21 @@ def test_detect_resolution_is_pinned_to_the_detect_stream() -> None:
     # 1280x720 when the probe fails, stretching the 4:3 detect stream.
     detect = _camera().get("detect") or {}
     assert (detect.get("width"), detect.get("height")) == (896, 672)
+
+
+# Two cars parked side by side at the left of the driveway, which Frigate
+# sometimes boxes as one. That box's bottom centre lands just inside the
+# driveway zone, so each one became a new "Car arriving" Alert, about every
+# 20 seconds. Most lasted under 10 seconds; an arriving car stays far longer.
+MERGED_PARKED_CARS = [(0.24, 0.62), (0.25, 0.62)]
+DETECT_FPS = 5  # Frigate's default; the config sets none.
+MERGED_BOX_SECONDS = 10
+
+
+def test_a_box_over_two_parked_cars_lands_in_the_driveway_zone() -> None:
+    # Why the zone's edge can't keep these out: one of the cars is on the driveway.
+    assert all(_inside(point, _driveway()) for point in MERGED_PARKED_CARS)
+
+
+def test_a_short_lived_box_never_enters_the_driveway_zone() -> None:
+    assert _camera()["zones"]["driveway"].get("inertia", 3) >= MERGED_BOX_SECONDS * DETECT_FPS
