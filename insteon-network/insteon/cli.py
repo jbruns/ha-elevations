@@ -120,6 +120,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     add.add_argument("--battery", action="store_true", help="a Battery Device: prompt to hold its Set button first")
     add.add_argument("--apply", action="store_true", help=apply_help)
+    add.add_argument(
+        "--repo", type=Path, default=REPO, help="the checkout whose References to list (default: %(default)s)"
+    )
 
     replace = commands.add_parser(
         "replace", help="IoX's Replace of OLD with NEW (already added), then Reconcile HA keeping OLD's entity IDs"
@@ -362,6 +365,7 @@ async def _add(args: argparse.Namespace, private: Private) -> None:
             from_links=args.from_links,
             battery=args.battery,
             prompt=_ask,
+            repo=args.repo,
             progress=_progress,
         )
     print(add_command.render(result), end="")

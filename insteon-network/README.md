@@ -139,6 +139,10 @@ References are always listed: live HA's as the edits `--clean` would make or as 
 
 Adds a Device by its Insteon Address (`AddNode`), erasing its Links. `--from-links` keeps them instead, and has IoX add the Devices they name and build Scenes from them. `--battery` prompts to hold the Set button first; a new Device that ignores the Modem may need that too. Added without it, a Battery Device is flagged, since IoX may hold Pending Writes for it. Then it Reconciles HA and prints the new entity IDs.
 
+IoX ignores the name `AddNode` is sent and names the Device after its address (`1A.2B.3C.1`), so the tool renames it (`RenameNode`) before HA reloads, since HA takes entity IDs from the name it first sees. IoX also cuts a name past 29 characters short without an error, so a longer NAME is refused.
+
+HA gives an entity its old ID and settings back when its unique ID returns, so a used Device at an address HA has had before comes back with the old entity IDs, such as `switch.example_porch`, which automations and dashboards may still name. The tool lists every entity created before the add began as given back, with its References, as `refs` does (`--repo` as for `refs`). Rename them in HA if the Device does a different job.
+
 ### `replace OLD NEW`
 
 Runs IoX's Replace (`ReplaceDevice`), which moves OLD's Scenes and Links onto NEW, then Reconciles HA so every Reference to OLD's entities keeps working with no edits. IoX replaces a Device only with one it already has, of the same type, so add NEW first with `insteon add NEW NAME --apply`. That also gives HA NEW's entities, which the tool needs in order to plan. A NEW that is already in Scenes is refused. In order:

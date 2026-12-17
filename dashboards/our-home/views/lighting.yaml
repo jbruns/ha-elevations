@@ -7,7 +7,7 @@ cards:
   cards:
   - type: entities
     entities:
-    - entity: switch.kitchen
+    - entity: light.kitchen_overhead_lights
       name: Kitchen Overhead
       icon: mdi:light-recessed
     - entity: light.kitchen_island_lights
@@ -67,8 +67,9 @@ cards:
       icon: mdi:coach-lamp
     - entity: light.breezeway
       icon: mdi:coach-lamp
-    - entity: switch.north_deck
+    - entity: light.north_deck
       icon: mdi:coach-lamp
+      name: North Deck
     - entity: light.deck_recessed_lights
       icon: mdi:lightbulb-spot
       name: Deck Recessed Lights

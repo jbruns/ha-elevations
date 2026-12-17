@@ -520,6 +520,14 @@ class IoxClient:
             until_clear=address if until_clear else None,
         )
 
+    async def rename_node(self, button: ButtonAddress, name: str) -> None:
+        """Rename a Button's node (`RenameNode`); a Device's name is its first Button's.
+
+        It changes only IoX's database, not the Device, so it is no Modem
+        operation and isn't waited on.
+        """
+        await self.soap("RenameNode", {"id": button.iox, "name": name})
+
     async def _write(
         self,
         operation: str,
