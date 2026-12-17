@@ -7,23 +7,41 @@ its Links and has IoX add the Devices they name and build Scenes from them
 up IoX and HA's registries first. For a Battery Device (`--battery`), the
 Administrator holds its Set button before IoX adds it. Afterwards HA reloads
 the isy994 integration, and the new entity IDs are printed.
+
+IoX ignores the name `AddNode` is sent and names the Device after its address
+(`1A.2B.3C.1`), so the tool renames it (`RenameNode`) before HA reloads: HA
+takes its entity IDs from the name it first sees. IoX also cuts a name to
+`MAX_NAME` characters without saying so, so a longer NAME is refused.
+
+HA gives an entity back its old ID and settings when its unique ID returns,
+so an address HA has had before (a used Device) can come back as, say,
+`switch.example_porch`, still named by automations and dashboards. Entities
+created before the add began are such, and are reported with their
+References.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from insteon.address import InsteonAddress
 from insteon.ha import HaClient
 from insteon.iox import IoxClient, IoxError
 from insteon.network import Device, Network
 from insteon.prune import PruneResult, reconcile
+from insteon.refs import RefsReport, render as render_refs, report as refs_report
 from insteon.rails import DeviceWrite, HaRegistryBackup, IoxBackup, Rails, confirm_write, hold_set
 from insteon.resolve import ResolveError, ha_entity_ids
 
 ERASE_LINKS, FROM_LINKS = 1, 3
+MAX_NAME = 29
+"""The longest name IoX keeps; it cuts a longer one short without an error (seen on IoX 6)."""
+CLOCK_ALLOWANCE = 60
+"""Seconds an entity's `created_at` must predate the add by to count as given back, for clock skew with HA."""
 
 
 @dataclass
@@ -38,6 +56,10 @@ class AddResult:
     write: DeviceWrite | None = None
     reconciled: PruneResult | None = None
     entity_ids: tuple[str, ...] = ()
+    renamed: bool = False
+    """Whether IoX ignored the name and the tool renamed the Device."""
+    given_back: RefsReport | None = None
+    """The entities HA gave back old IDs to, with their References; None when there are none."""
     iox_backup: Path | None = None
     backup: Path | None = None
 
@@ -53,6 +75,7 @@ async def add(
     from_links: bool = False,
     battery: bool = False,
     prompt: Callable[[str], str] = input,
+    repo: Path,
     progress: Callable[[str], None] = lambda message: None,
 ) -> AddResult:
     address = InsteonAddress.try_parse(address_text)
@@ -60,6 +83,8 @@ async def add(
         raise ResolveError(f"{address_text!r} is not an Insteon Address")
     if not name.strip():
         raise ResolveError("a Device needs a name")
+    if len(name) > MAX_NAME:
+        raise ResolveError(f"{name!r} is {len(name)} characters; IoX keeps only {MAX_NAME}, so give a shorter name")
     result = AddResult(address, name, from_links, battery)
     _check_new(await iox.network(), address)
     if not rails.apply:
@@ -73,6 +98,7 @@ async def add(
                 result.skipped = True
                 return result
         progress(f"Adding {address} {name}" + (", building Scenes from its Links" if from_links else ", erasing its Links"))
+        started = time.time()
         write = await iox.add_device(address, name, flag=FROM_LINKS if from_links else ERASE_LINKS, until_clear=battery)
         network = await iox.network()
         result.device = network.device(address)
@@ -82,11 +108,37 @@ async def add(
                 "button held (pass --battery to be prompted)"
             )
         result.write = await confirm_write(iox, result.device, write)
+        if result.device.name != name:
+            progress(f"Renaming {result.device.name} to {name}: IoX ignores the name it is added with")
+            try:  # the Device is added either way, so a failed rename is reported and HA still Reconciled
+                await iox.rename_node(result.device.primary, name)
+            except IoxError as error:
+                progress(f"IoX did not rename it: {error}")
+            else:
+                network = await iox.network()
+                result.device = network.device(address) or result.device
+                result.renamed = True
         progress("Reconciling HA: reloading the isy994 integration, then pruning")
         result.reconciled = await reconcile(iox, ha)
-        result.entity_ids = ha_entity_ids(result.device, network, await ha.registry())
+        registry = await ha.registry()
+        result.entity_ids = ha_entity_ids(result.device, network, registry)
+        given_back = _given_back(result.entity_ids, registry.entities, before=started - CLOCK_ALLOWANCE)
+        if given_back:
+            result.given_back = await refs_report(ha, result.device, network, registry, repo=repo, only=given_back)
         result.applied = True
     return result
+
+
+def _given_back(entity_ids: tuple[str, ...], entities: Sequence[dict[str, Any]], *, before: float) -> frozenset[str]:
+    """The entities HA created before `before`: so given back from a deleted entity, not new.
+
+    HA's `created_at` is 0 for an entity older than the field.
+    """
+    wanted = set(entity_ids)
+    return frozenset(
+        str(e["entity_id"]) for e in entities
+        if e.get("entity_id") in wanted and e.get("created_at") is not None and float(e["created_at"]) < before
+    )
 
 
 def _check_new(network: Network, address: InsteonAddress) -> None:
@@ -116,7 +168,18 @@ def render(result: AddResult) -> str:
             "  It is a Battery Device, so IoX may hold Pending Writes for it: hold its Set button and run "
             "`insteon restore` on it."
         )
+    if device.name != result.name:
+        lines.append(f"  IoX kept the name {device.name!r}, not {result.name!r}: rename it in eisy-ui.")
+    elif result.renamed:
+        lines.append("  IoX ignored the name it was added with, so the tool renamed it.")
     lines.append("Its HA entities: " + (", ".join(result.entity_ids) or "none yet; check the isy994 integration"))
+    if result.given_back is not None:
+        ids = ", ".join(entity.entity_id for entity in result.given_back.entities)
+        lines.append(
+            f"HA gave back entity IDs from an earlier Device at {device.address}, with their old settings: {ids}. "
+            "Rename them in HA if this Device does a different job, and fix their References:"
+        )
+        lines.append(render_refs(result.given_back).rstrip("\n"))
     if result.iox_backup is not None:
         lines.append(f"IoX backup: {result.iox_backup}")
     return "\n".join(lines) + "\n"
