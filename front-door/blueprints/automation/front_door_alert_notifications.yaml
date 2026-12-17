@@ -6,7 +6,9 @@ blueprint:
     the Frigate integration's unauthenticated notification proxy; set the
     proxy's expiry to 86400 seconds (24 hours) in the integration's options.
     Updates replace the Notification silently, and a new Alert within the
-    Quiet Window of the previous one arrives silently. Tapping it opens the
+    Quiet Window of the previous one arrives silently. Each update is still a
+    push that counts against the phone's push limit, so updates for a better
+    snapshot alone are limited per Alert. Tapping it opens the
     front-door view in the app; its Live action opens the cameras view. Its
     Snooze actions pause Alert Notifications to that phone, recorded in the
     phone's Snooze helper, input_datetime.snooze_<phone name>. See
@@ -84,6 +86,19 @@ blueprint:
           max: 30
           step: 0.5
           unit_of_measurement: minutes
+    snapshot_updates:
+      name: Snapshot updates
+      description: >-
+        How many times an Alert's Notification is updated for a better
+        snapshot alone. Updates for changed text are not limited. When the
+        Alert ends, a better snapshot held back by the limit is still shown.
+        Every update is a push that counts against the phone's push limit.
+      default: 2
+      selector:
+        number:
+          min: 0
+          max: 10
+          mode: box
     last_notification:
       name: Last Notification helper
       description: >-
@@ -130,6 +145,7 @@ variables:
   base_url_input: !input base_url
   report_wait: !input report_wait
   quiet_window: !input quiet_window
+  snapshot_updates: !input snapshot_updates
   last_notification: !input last_notification
   review_view_input: !input review_view
   live_view_input: !input live_view
@@ -224,6 +240,10 @@ actions:
       sent_body: ""
       sent_image_id: ""
       sent_image_as_of: 0
+      snapshot_updates_sent: 0
+      # Recipients whose Notification is behind: they Snoozed it, which
+      # replaced its text, or missed an update while Snoozed.
+      behind: []
   - repeat:
       until: "{{ finished }}"
       sequence:
@@ -282,26 +302,39 @@ actions:
             body: "{{ sent_body if ended or not candidate_body else candidate_body }}"
             image_id: "{{ sent_image_id if ended or not candidate_image_id else candidate_image_id }}"
             image_as_of: "{{ tracked.get(image_id, {}).get('snap') or 0 }}"
-            send: >-
+            text_changed: "{{ sent and body != sent_body }}"
+            better_snapshot: >-
+              {{ sent and (image_id != sent_image_id or image_as_of > sent_image_as_of) }}
+            # A better snapshot alone updates the Notification only up to the
+            # limit, except when the Alert ends: that shows the best one held
+            # back. With nothing new, the end sends nothing, except to bring a
+            # Recipient that is behind and no longer Snoozed up to date.
+            snapshot_only: "{{ better_snapshot and not text_changed and not ended }}"
+            # Checked at every pass, so a Resume or expiry takes effect mid-Alert.
+            unsnoozed: >-
+              {% set ns = namespace(to=[]) %}
+              {% for r in recipients %}
+                {% if (state_attr(snooze_helpers[r], 'timestamp') or 0) <= now().timestamp() %}
+                  {% set ns.to = ns.to + [r] %}
+                {% endif %}
+              {% endfor %}
+              {{ ns.to }}
+            catch_up: "{{ behind | select('in', unsnoozed) | list if ended else [] }}"
+            send_all: >-
               {% if awaiting_reports %}
                 false
               {% elif not sent %}
                 {{ body != '' and image_id != '' }}
+              {% elif snapshot_only %}
+                {{ snapshot_updates_sent < snapshot_updates | int }}
               {% else %}
-                {{ ended or body != sent_body or image_id != sent_image_id or image_as_of > sent_image_as_of }}
+                {{ text_changed or better_snapshot }}
               {% endif %}
+            send: "{{ send_all or catch_up | length > 0 }}"
         - if: "{{ send }}"
           then:
             - variables:
-                # Checked at every send, so a Resume or expiry takes effect mid-Alert.
-                deliver_to: >-
-                  {% set ns = namespace(to=[]) %}
-                  {% for r in recipients %}
-                    {% if (state_attr(snooze_helpers[r], 'timestamp') or 0) <= now().timestamp() %}
-                      {% set ns.to = ns.to + [r] %}
-                    {% endif %}
-                  {% endfor %}
-                  {{ ns.to }}
+                deliver_to: "{{ unsnoozed if send_all else catch_up }}"
                 previous_notification_at: "{{ state_attr(last_notification, 'timestamp') or 0 }}"
                 in_quiet_window: >-
                   {{ not sent and previous_notification_at > 0
@@ -348,10 +381,17 @@ actions:
                             {{ {'sound': 'default'} }}
                           {% endif %}
             - variables:
+                snapshot_updates_sent: "{{ snapshot_updates_sent + (1 if snapshot_only else 0) }}"
                 sent: true
                 sent_body: "{{ body }}"
                 sent_image_id: "{{ image_id }}"
                 sent_image_as_of: "{{ image_as_of if image_as_of else frigate_now }}"
+                behind: >-
+                  {% if send_all %}
+                    {{ recipients | reject('in', deliver_to) | list }}
+                  {% else %}
+                    {{ behind | reject('in', deliver_to) | list }}
+                  {% endif %}
         - if: "{{ ended }}"
           then:
             - variables:
@@ -366,6 +406,17 @@ actions:
                   topic: "{{ mqtt_prefix }}/events"
                   value_template: "{{ value_json.after.camera }}"
                   payload: "{{ camera_name }}"
+                # A Snooze tapped on this Notification replaces its text.
+                - trigger: event
+                  id: snooze_tap
+                  event_type: mobile_app_notification_action
+                  event_data:
+                    action: ALERT_SNOOZE_30M
+                - trigger: event
+                  id: snooze_tap
+                  event_type: mobile_app_notification_action
+                  event_data:
+                    action: ALERT_SNOOZE_2H
               timeout: "{{ [report_wait_until - now().timestamp(), 0] | max if awaiting_reports else 600 }}"
               continue_on_timeout: true
             - if: "{{ not wait.trigger and awaiting_reports }}"
@@ -377,7 +428,17 @@ actions:
                 # Frigate went quiet without ending the Review; finish it here.
                 - variables:
                     ended: true
-            - if: "{{ wait.trigger is not none }}"
+            - if: "{{ wait.trigger is not none and wait.trigger.id == 'snooze_tap' }}"
+              then:
+                - variables:
+                    tapped: "{{ wait.trigger.event.data.action_data or {} }}"
+                    behind: >-
+                      {% if tapped.tag == review_id and tapped.recipient in recipients and tapped.recipient not in behind %}
+                        {{ behind + [tapped.recipient] }}
+                      {% else %}
+                        {{ behind }}
+                      {% endif %}
+            - if: "{{ wait.trigger is not none and wait.trigger.id != 'snooze_tap' }}"
               then:
                 - variables:
                     msg: "{{ wait.trigger.payload_json }}"
