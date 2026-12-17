@@ -33,7 +33,7 @@ _Avoid_: Ring, visitor event
 ### Delivery
 
 **Notification**:
-The single push a Recipient gets for one Alert or Doorbell Press. It is updated in place as the Alert changes and when it ends. Only the first delivery makes a sound.
+The single push a Recipient gets for one Alert or Doorbell Press. It is updated in place as the Alert changes, and when it ends if there is something new to show. Only the first delivery makes a sound.
 _Avoid_: Alert (that means something else here), message, push
 
 **Quiet Window**:

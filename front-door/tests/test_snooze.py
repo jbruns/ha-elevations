@@ -249,3 +249,35 @@ async def test_resuming_during_an_alert_brings_back_its_updates(
     [update] = recipient.notifications[before:]
     assert update["message"] == "Person in Entry Breezeway"
     assert is_silent(update)
+
+
+async def test_resuming_with_nothing_new_restores_the_alert_text_when_it_ends(
+    hass: HomeAssistant, frigate: Frigate, recipient: Recipient, other_recipient: Recipient
+) -> None:
+    await alert(frigate)
+    await tap(hass, recipient.notifications[0], "Snooze 30 min")
+    await hass.services.async_call(
+        "input_datetime", "set_datetime", {"timestamp": 0}, target={"entity_id": SNOOZE_HELPERS[0]}
+    )
+    await settle()
+    before, others_before = len(recipient.notifications), len(other_recipient.notifications)
+
+    await frigate.publish_review(review("end", [PERSON], ["person"], ["entry_breezeway"]))
+
+    [update] = recipient.notifications[before:]
+    assert update["message"] == "Person in Entry Breezeway"
+    assert is_silent(update)
+    # The phone that never Snoozed already shows it: nothing new, so no push.
+    assert len(other_recipient.notifications) == others_before
+
+
+async def test_a_phone_still_snoozed_when_the_alert_ends_gets_nothing(
+    hass: HomeAssistant, frigate: Frigate, recipient: Recipient
+) -> None:
+    await alert(frigate)
+    await tap(hass, recipient.notifications[0], "Snooze 30 min")
+    before = len(recipient.notifications)
+
+    await frigate.publish_review(review("end", [PERSON], ["person"], ["entry_breezeway"]))
+
+    assert len(recipient.notifications) == before

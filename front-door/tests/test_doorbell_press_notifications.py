@@ -14,6 +14,7 @@ from conftest import (
     Frigate,
     Recipient,
     review,
+    tracked_object,
     settle,
 )
 
@@ -137,6 +138,11 @@ async def test_alert_updates_never_replace_the_doorbell_notification(
         review("new", [PERSON], ["person"], ["entry_breezeway"])
     )
     await press(hass)
+    await frigate.publish_event(
+        tracked_object(
+            PERSON, "person", current_zones=["entry_breezeway"], snapshot_time=1790000005.0
+        )
+    )
     await frigate.publish_review(
         review("end", [PERSON], ["person"], ["entry_breezeway"])
     )
