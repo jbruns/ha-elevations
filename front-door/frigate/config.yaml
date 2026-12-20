@@ -102,6 +102,10 @@ cameras:
     zones:
       driveway:
         coordinates: 0.22,0.5,0.64,0.5,0.64,0.6,0.4,0.661,0.22,0.649
+        # Frames (3 s at the default 5 fps) an object must stay in the zone to
+        # count, so a box that slips past the car mask below for a moment
+        # raises no Alert.
+        inertia: 15
         objects:
           - car
           - person
@@ -113,6 +117,18 @@ cameras:
         coordinates: 0.0,0.702,0.25,0.694,0.3,0.0,0.0,0.0
         objects:
           - person
+    objects:
+      filters:
+        car:
+          mask:
+            # Frigate sometimes boxes two cars parked at the left of the
+            # driveway as one, for seconds at a time. That box's bottom centre
+            # lands here, inside the driveway zone, and each one was a new
+            # Alert. Arriving cars pass through or stop further right.
+            merged_parked_cars:
+              friendly_name: Merged parked cars
+              enabled: true
+              coordinates: 0.22,0.54,0.3,0.54,0.3,0.64,0.22,0.64
     motion:
       mask:
         motion_mask_1:
