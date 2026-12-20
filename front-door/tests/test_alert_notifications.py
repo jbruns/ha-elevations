@@ -134,21 +134,85 @@ async def test_unchanged_tracked_object_sends_no_update(
     assert len(recipient.notifications) == count
 
 
-async def test_review_end_silently_shows_final_snapshot_with_unchanged_text(
+async def person_snapshots(frigate: Frigate, *times: float) -> None:
+    """Frigate improving the person's snapshot, once per time given."""
+    for time in times:
+        await frigate.publish_event(
+            tracked_object(
+                PERSON, "person", current_zones=["entry_breezeway"], snapshot_time=time
+            )
+        )
+
+
+async def test_snapshot_updates_stop_after_the_limit(
     frigate: Frigate, recipient: Recipient
 ) -> None:
     await frigate.publish_review(
         review("new", [PERSON], ["person"], ["entry_breezeway"])
     )
+    await person_snapshots(frigate, 1790000005.0, 1790000009.0, 1790000013.0, 1790000017.0)
+
+    # The first push, then two snapshot updates, the default limit.
+    assert len(recipient.notifications) == 3
+
+
+@pytest.mark.parametrize("blueprint_input", [{"snapshot_updates": 0}])
+async def test_snapshot_updates_can_be_turned_off(
+    frigate: Frigate, recipient: Recipient
+) -> None:
+    await frigate.publish_review(
+        review("new", [PERSON], ["person"], ["entry_breezeway"])
+    )
+    await person_snapshots(frigate, 1790000005.0, 1790000009.0)
+
+    assert len(recipient.notifications) == 1
+
+
+async def test_text_changes_still_update_after_the_snapshot_limit(
+    frigate: Frigate, recipient: Recipient
+) -> None:
+    await frigate.publish_review(
+        review("new", [PERSON], ["person"], ["entry_breezeway"])
+    )
+    await person_snapshots(frigate, 1790000005.0, 1790000009.0, 1790000013.0)
+    count = len(recipient.notifications)
     await frigate.publish_event(
         tracked_object(
-            PERSON, "person", current_zones=["driveway"], snapshot_time=1790000005.0
+            PERSON, "person", current_zones=["entry_breezeway"], sub_label="Example Visitor",
+            snapshot_time=1790000013.0,
         )
     )
+
+    assert len(recipient.notifications) == count + 1
+    assert recipient.notifications[-1]["message"] == "Example Visitor in Entry Breezeway"
+
+
+async def test_review_end_with_nothing_new_sends_no_update(
+    frigate: Frigate, recipient: Recipient
+) -> None:
+    await frigate.publish_review(
+        review("new", [PERSON], ["person"], ["entry_breezeway"])
+    )
+    await person_snapshots(frigate, 1790000005.0)
+    count = len(recipient.notifications)
+    await frigate.publish_review(
+        review("end", [PERSON], ["person"], ["entry_breezeway"])
+    )
+
+    assert len(recipient.notifications) == count
+
+
+async def test_review_end_silently_shows_a_better_snapshot_the_limit_held_back(
+    frigate: Frigate, recipient: Recipient
+) -> None:
+    await frigate.publish_review(
+        review("new", [PERSON], ["person"], ["entry_breezeway"])
+    )
+    await person_snapshots(frigate, 1790000005.0, 1790000009.0, 1790000013.0)
     before_end = recipient.notifications[-1]
     count = len(recipient.notifications)
     await frigate.publish_review(
-        review("end", [PERSON], ["person"], ["entry_breezeway", "driveway"])
+        review("end", [PERSON], ["person"], ["entry_breezeway"])
     )
 
     assert len(recipient.notifications) == count + 1
@@ -318,18 +382,35 @@ async def test_recognized_plate_replaces_the_label_for_an_arriving_car(
     assert recipient.notifications[-1]["message"] == "Test Plate arriving in Driveway"
 
 
-async def test_review_that_goes_quiet_still_gets_its_final_update(
+async def test_review_that_goes_quiet_with_nothing_new_sends_no_update(
+    hass: HomeAssistant, frigate: Frigate, recipient: Recipient
+) -> None:
+    await frigate.publish_review(
+        review("new", [PERSON], ["person"], ["entry_breezeway"])
+    )
+    await person_snapshots(frigate, 1790000005.0)
+    count = len(recipient.notifications)
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=11))
+    await settle()
+
+    assert len(recipient.notifications) == count
+
+
+async def test_review_that_goes_quiet_still_shows_a_held_back_snapshot(
     hass: HomeAssistant, frigate: Frigate, recipient: Recipient
 ) -> None:
     await frigate.publish_review(
         review("new", [PERSON], ["person"], ["entry_breezeway"])
     )
     [first] = recipient.notifications
+    await person_snapshots(frigate, 1790000005.0, 1790000009.0, 1790000013.0)
+    count = len(recipient.notifications)
 
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=11))
     await settle()
 
-    assert len(recipient.notifications) == 2
+    assert len(recipient.notifications) == count + 1
     final = recipient.notifications[-1]
     assert is_silent(final)
     assert final["message"] == first["message"]
@@ -458,6 +539,7 @@ async def test_updates_keep_the_tap_and_live_action(
     await frigate.publish_review(
         review("new", [PERSON], ["person"], ["entry_breezeway"])
     )
+    await person_snapshots(frigate, 1790000005.0)
     await frigate.publish_review(
         review("end", [PERSON], ["person"], ["entry_breezeway"])
     )
