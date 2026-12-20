@@ -54,6 +54,11 @@ def _all_coordinates() -> list[tuple[str, str]]:
     camera = _camera()
     found = [(f"zone {name}", zone["coordinates"]) for name, zone in camera["zones"].items()]
     found += [(f"motion mask {name}", mask["coordinates"]) for name, mask in camera["motion"]["mask"].items()]
+    found += [
+        (f"{label} mask {name}", mask["coordinates"])
+        for label, settings in camera.get("objects", {}).get("filters", {}).items()
+        for name, mask in settings.get("mask", {}).items()
+    ]
     return found
 
 
@@ -97,18 +102,36 @@ def test_detect_resolution_is_pinned_to_the_detect_stream() -> None:
 
 
 # Two cars parked side by side at the left of the driveway, which Frigate
-# sometimes boxes as one. That box's bottom centre lands just inside the
-# driveway zone, so each one became a new "Car arriving" Alert, about every
-# 20 seconds. Most lasted under 10 seconds; an arriving car stays far longer.
-MERGED_PARKED_CARS = [(0.24, 0.62), (0.25, 0.62)]
+# sometimes boxes as one. Observed bottom centres of that box: it lands just
+# inside the driveway zone, so each one became a new "Car arriving" Alert.
+MERGED_PARKED_CARS = [(0.23, 0.626), (0.25, 0.61), (0.256, 0.594), (0.26, 0.55), (0.287, 0.579)]
+# Where a single car was seen parked on the driveway for minutes at a time.
+PARKED_ON_THE_DRIVEWAY = [(0.28, 0.534), (0.34, 0.54), (0.37, 0.52)]
 DETECT_FPS = 5  # Frigate's default; the config sets none.
-MERGED_BOX_SECONDS = 10
 
 
-def test_a_box_over_two_parked_cars_lands_in_the_driveway_zone() -> None:
-    # Why the zone's edge can't keep these out: one of the cars is on the driveway.
-    assert all(_inside(point, _driveway()) for point in MERGED_PARKED_CARS)
+def _car_masks() -> list[list[tuple[float, float]]]:
+    masks = _camera().get("objects", {}).get("filters", {}).get("car", {}).get("mask", {})
+    return [_polygon(m["coordinates"]) for m in masks.values() if m.get("enabled", True)]
 
 
-def test_a_short_lived_box_never_enters_the_driveway_zone() -> None:
-    assert _camera()["zones"]["driveway"].get("inertia", 3) >= MERGED_BOX_SECONDS * DETECT_FPS
+def _car_masked(point: tuple[float, float]) -> bool:
+    # Frigate drops a car whose bounding box's bottom centre is in a filter mask.
+    return any(_inside(point, mask) for mask in _car_masks())
+
+
+@pytest.mark.parametrize("point", MERGED_PARKED_CARS)
+def test_a_box_over_two_parked_cars_is_dropped(point: tuple[float, float]) -> None:
+    # The zone's edge can't keep it out, because one of the cars is on the driveway.
+    assert _inside(point, _driveway())
+    assert _car_masked(point)
+
+
+@pytest.mark.parametrize("point", ARRIVING_CAR + PARKED_ON_THE_DRIVEWAY)
+def test_a_car_on_the_driveway_is_not_masked(point: tuple[float, float]) -> None:
+    assert not _car_masked(point)
+
+
+def test_a_person_crossing_the_driveway_counts_within_3_seconds() -> None:
+    # Inertia applies to every object in the zone, not only cars.
+    assert _camera()["zones"]["driveway"].get("inertia", 3) <= 3 * DETECT_FPS
