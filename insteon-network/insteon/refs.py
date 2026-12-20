@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -98,9 +98,11 @@ async def refs(iox: IoxClient, ha: HaClient, name: str, *, repo: Path) -> RefsRe
     return await report(ha, resolve_device(name, network, registry), network, registry, repo=repo)
 
 
-async def report(ha: HaClient, device: Device, network: Network, registry: HaRegistry, *, repo: Path) -> RefsReport:
-    """Every Reference to the entities of a Device already resolved."""
-    entities = device_entities(device, network, registry)
+async def report(
+    ha: HaClient, device: Device, network: Network, registry: HaRegistry, *, repo: Path, only: Collection[str] | None = None
+) -> RefsReport:
+    """Every Reference to the entities of a Device already resolved, or to those of them in `only`."""
+    entities = [e for e in device_entities(device, network, registry) if only is None or e.entity_id in only]
     entity_ids = [entity.entity_id for entity in entities]
 
     related = {}

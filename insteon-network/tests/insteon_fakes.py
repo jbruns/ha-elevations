@@ -11,6 +11,7 @@ import base64
 import io
 import tarfile
 import contextlib
+import itertools
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -35,12 +36,14 @@ CONF_TAR = "sudo -S -p '' tar -cf - -C /var/isy/FILES CONF"
 WRITES = frozenset(
     {
         "AddNode", "RemoveNode", "MoveNode", "RemoveFromGroup", "AddGroup", "RemoveGroup",
-        "SetSceneProfile", "WriteDeviceUpdates", "RestoreDeviceFromNode", "ReplaceModem", "ReplaceDevice",
+        "SetSceneProfile", "WriteDeviceUpdates", "RestoreDeviceFromNode", "ReplaceModem", "ReplaceDevice", "RenameNode",
     }
 )
 # The REST calls that change IoX: a program's enable or disable.
 PROGRAM_ACTION = re.compile(r"programs/([0-9A-Fa-f]{1,4})/(enable|disable)")
 TOKEN = "example-token"
+# One clock both fakes stamp their writes with, so a test can tell which came first.
+_SEQUENCE = itertools.count()
 
 
 def _event(control: str, action: str, node: str = "", info: str = "") -> str:
@@ -186,6 +189,7 @@ class FakeIox:
             "element": element,
             "namespace": body.tag[1:].split("}")[0],
             "params": {child.tag: child.text or "" for child in body},
+            "seq": next(_SEQUENCE),
         }
         self.soap_calls.append(call)
         if element in WRITES:
@@ -277,7 +281,12 @@ class FakeIox:
                 for link in [link for link in members if (link.text or "").startswith(device)]:
                     members.remove(link)
         elif element == "AddNode" and params["id"] in self.addable:
+            # Like IoX: the Device keeps the name in its <node>, not the one AddNode was sent.
             root.append(ET.fromstring(self.addable[params["id"]]))
+        elif element == "RenameNode":
+            for node in root.findall("node"):
+                if node.findtext("address") == params["id"]:
+                    node.find("name").text = params["name"]
         elif element == "ReplaceDevice" and not self.replace_keeps_old:
             # The old Device's Scenes move onto the new one, Button by Button,
             # and the new Device takes the old one's name; the old one is gone.
@@ -313,6 +322,15 @@ class FakeIox:
             for event in events:
                 await ws.send_str(event)
                 await asyncio.sleep(0)
+
+    def rename_seen_before_reload(self, ha: FakeHa) -> bool:
+        """Whether IoX had a RenameNode before HA was first asked to reload a config entry."""
+        renamed = [c["seq"] for c in self.soap_calls if c["element"] == "RenameNode"]
+        reloads = [
+            seq for command, seq in zip(ha.commands, ha.command_seqs)
+            if command.get("type") == "call_service" and command.get("service") == "reload_config_entry"
+        ]
+        return bool(renamed and reloads) and min(renamed) < min(reloads)
 
     def device_reads(self) -> list[str]:
         """The nodes the tool read Links from (G_DEV_ALL), in order."""
@@ -461,6 +479,8 @@ class FakeHa:
         ]
     )
     commands: list[dict[str, Any]] = field(default_factory=list)
+    command_seqs: list[int] = field(default_factory=list)
+    """When each WebSocket command arrived, on the clock the fake IoX's writes share."""
     related: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     """`search/related` answers for an entity or a device, by entity ID or HA device ID."""
     dashboards: list[dict[str, Any]] = field(default_factory=list)
@@ -628,6 +648,7 @@ class FakeHa:
                 break
             command = message.json()
             self.commands.append(command)
+            self.command_seqs.append(next(_SEQUENCE))
             result = self._result(command)
             if command["type"] == self.drop_before_reply_to:
                 assert request.transport is not None
