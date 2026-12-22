@@ -48,7 +48,7 @@ prerequisites:
   - light.playroom
   - light.theater
   - light.theater_sconces
-  - light.wled
+  - light.wled_xmastree
   - lock.front_door
   - lock.garage_breezeway_door
   - lock.kitchen_side_door
@@ -57,10 +57,10 @@ prerequisites:
   - media_player.shield_android_tv
   - media_player.shield_android_tv_2
   - media_player.shield_masterbedroom
-  - number.wled_intensity
+  - number.wled_xmastree_intensity
   - person.example_a
   - person.example_b
-  - select.wled_preset
+  - select.wled_xmastree_preset
   - sensor.2nd_floor_multisensor_air_temperature
   - sensor.2nd_floor_multisensor_battery_level
   - sensor.2nd_floor_multisensor_humidity
