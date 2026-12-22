@@ -78,7 +78,7 @@ def _parser() -> argparse.ArgumentParser:
         "--timeout",
         type=float,
         default=audit_command.DEFAULT_TIMEOUT,
-        help="seconds to wait for one Device's Links before calling it Unresponsive (default: %(default)s)",
+        help="seconds a Device may send no Link before it is Unresponsive (default: %(default)s)",
     )
     audit.add_argument("--no-modem-links", action="store_true", help="skip reading the Modem's Link table")
 
@@ -106,7 +106,7 @@ def _parser() -> argparse.ArgumentParser:
         "--timeout",
         type=float,
         default=audit_command.DEFAULT_TIMEOUT,
-        help="seconds to wait for a Device's Links before calling it Unresponsive (default: %(default)s)",
+        help="seconds a Device may send no Link before it is Unresponsive (default: %(default)s)",
     )
     remove.add_argument(
         "--no-modem-links", action="store_true", help="skip reading the Modem's Links (and so its Restore)"

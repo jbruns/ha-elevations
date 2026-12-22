@@ -23,7 +23,7 @@ from insteon.iox import DEVICE_READ_TIMEOUT, DeviceUnresponsive, IoxClient
 from insteon.network import Device, Link, Modem, Network, Scene
 from insteon.rails import Rails, hold_set
 from insteon.resolve import resolve_device
-from insteon.table_audit import Difference, StaleLink, TableAudit, audit_table, in_use
+from insteon.table_audit import Difference, StaleLink, TableAudit, agreed, audit_table, in_use
 
 DEFAULT_TIMEOUT = DEVICE_READ_TIMEOUT
 
@@ -114,7 +114,9 @@ async def audit_devices(
     """The Link Audit of these Devices. The caller holds the lock.
 
     Unless `named`, Battery and disabled Devices are skipped. With `named`,
-    the Modem's Links are compared only where they link to these Devices.
+    the Modem's Links are compared only where they link to these Devices. A
+    powered Device whose table differs is read again, and only the
+    differences both reads agree on are reported.
     """
     modem = await iox.modem()
     to_read, skipped = _to_read(devices, named=named)
@@ -143,10 +145,27 @@ async def audit_devices(
         modem_links = await iox.modem_links(modem.address)
 
     unresponsive_addresses = _addresses(unresponsive)
-    tables = [
-        audit_table(address, expected[address], links, network, modem.address, unresponsive_addresses)
-        for address, links in held.items()
-    ]
+
+    def compare(device: Device, links: Sequence[Link]) -> TableAudit:
+        return audit_table(device.address, expected[device.address], links, network, modem.address, unresponsive_addresses)
+
+    tables = []
+    for device in to_read:
+        if device.address not in held:
+            continue
+        table = compare(device, held[device.address])
+        if table.differs and not device.battery:
+            # A read over a weak signal can drop or garble a record: report
+            # only what a second read agrees on. A Battery Device has left
+            # linking mode by now, so it is not read again.
+            progress(f"{device.address} {device.name}: differs; reading its Links again to rule out a misread")
+            try:
+                again = await iox.device_links(device.primary, timeout=timeout)
+            except DeviceUnresponsive as error:
+                progress(f"{device.address} {device.name}: no second read ({error}); reporting the first")
+            else:
+                table = agreed(table, compare(device, again))
+        tables.append(table)
     if modem_links is not None:
         scope = {device.address for device in devices}
         held_by_modem = [link for link in modem_links if not named or link.address in scope]

@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -242,6 +243,35 @@ async def test_a_device_iox_cannot_reach_is_unresponsive(iox_url: str, fake_iox:
     async with client(iox_url) as iox:
         with pytest.raises(DeviceUnresponsive, match="did not answer"):
             await iox.device_links(ButtonAddress.parse("A B C 1"))
+
+
+async def test_other_nodes_events_do_not_keep_a_silent_read_alive(iox_url: str, fake_iox: FakeIox) -> None:
+    fake_iox.silent.add("A B C 1")
+    fake_iox.chatter = True
+    async with client(iox_url) as iox:
+        with pytest.raises(DeviceUnresponsive, match="within 0.3 s"):
+            await asyncio.wait_for(iox.device_links(ButtonAddress.parse("A B C 1"), timeout=0.3), 5)
+
+
+async def test_a_device_that_answers_slowly_but_steadily_is_read_in_full(iox_url: str, fake_iox: FakeIox) -> None:
+    # Live, a keypad's 72 Links took about 150 s over a weak signal (2026-12-22): longer than the
+    # silence that makes a Device Unresponsive, but never silent for that long.
+    fake_iox.actual["AA BB CC 1"] = [Rec(0xA2, group, 0x2A2B2C) for group in range(6)]
+    fake_iox.slow["AA BB CC 1"] = 0.1
+    async with client(iox_url) as iox:
+        links = await iox.device_links(ButtonAddress.parse("AA BB CC 1"), timeout=0.3)
+
+    assert [link.group for link in links] == list(range(6))
+
+
+async def test_a_read_that_runs_past_its_limit_is_unresponsive_and_stopped(iox_url: str, fake_iox: FakeIox) -> None:
+    fake_iox.actual["AA BB CC 1"] = [Rec(0xA2, group, 0x2A2B2C) for group in range(20)]
+    fake_iox.slow["AA BB CC 1"] = 0.1
+    async with client(iox_url) as iox:
+        with pytest.raises(DeviceUnresponsive, match="did not send all its Links within 0.5 s"):
+            await iox.device_links(ButtonAddress.parse("AA BB CC 1"), timeout=0.3, limit=0.5)
+
+    assert fake_iox.soap_calls[-1]["params"]["command"] == "STOP"
 
 
 async def test_a_device_that_answers_too_slowly_is_unresponsive_and_the_read_is_stopped(

@@ -96,9 +96,9 @@ Deleting is a one-off done in eisy-ui, not a tool option. IoX's schema has no ca
 
 The Link Audit. It is read-only, but it holds the lock throughout, since every Link-table read is a Modem operation. For each Device, it compares the Links the Device holds (`G_DEV_ALL`) with those the Controller expects (`G_ISY_ALL`). The Controller keeps no expected table for the Modem, so the Modem's expected Links are mirrored from the Devices' tables: a Device's Link with the Modem implies one in the Modem with the same group and the opposite role. It reports:
 
-- **Unresponsive Devices**, with their Scenes. A Device that IoX gives up on (HTTP 501, after about 22 s) or that does not finish within `--timeout` (120 s by default) is an Unresponsive Device, not an error. Only the Administrator decides whether to Remove or Restore each one.
+- **Unresponsive Devices**, with their Scenes. A Device that IoX gives up on (HTTP 501, after about 22 s), that sends no Link for `--timeout` seconds (120 by default), or whose read takes over 15 minutes is an Unresponsive Device, not an error. A slow Device that keeps sending Links is read in full: over a weak signal a 72-Link keypad takes about 150 s. Only the Administrator decides whether to Remove or Restore each one.
 - **Stale Links**: Links a Device or the Modem holds to an address the Controller has no Device at, or to an Unresponsive Device found in the same run. Each comes with the Scenes it serves.
-- **Differences**: Links that are `missing` (expected but not held), `extra` (held but not expected), or whose `data` differs, with their Scenes. A missing Link to an Unresponsive Device is marked as such.
+- **Differences**: Links that are `missing` (expected but not held), `extra` (held but not expected), or whose `data` differs, with their Scenes. A missing Link to an Unresponsive Device is marked as such. A read over a weak signal can drop or garble a record, so a powered Device whose table differs is read a second time, and only what both reads agree on is reported. A Battery Device is read once.
 
 Links are matched on role, group and linked address. Only flag bits 0x80 (in use) and 0x40 (controller) count, and records not in use are left out ([research/iox-api.md](./research/iox-api.md) §4). The Modem's Links are compared without their data, which the Controller does not model.
 

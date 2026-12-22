@@ -101,6 +101,13 @@ class FakeIox:
     """G_DEV_ALL tables. A Device missing here does not answer: IoX gives up with HTTP 501."""
     silent: set[str] = field(default_factory=set)
     """Devices whose G_DEV_ALL read never ends, so the client's own timeout fires."""
+    chatter: bool = False
+    """While a silent Device's read runs, other nodes keep reporting status, as a live network does."""
+    slow: dict[str, float] = field(default_factory=dict)
+    """Seconds between the records of a Device's G_DEV_ALL read: a Device that answers slowly but steadily."""
+    misreads: dict[str, list[list[Rec]]] = field(default_factory=dict)
+    """Tables a Device's next G_DEV_ALL reads return, one per read, before `actual`: a read that drops or garbles a
+    record over a weak signal."""
     soap_calls: list[dict[str, Any]] = field(default_factory=list)
     gets: list[str] = field(default_factory=list)
     rest_writes: list[str] = field(default_factory=list)
@@ -213,14 +220,33 @@ class FakeIox:
             tables, action = (self.actual, "2") if reading else (self.expected, "3")
             if reading and node in self.silent:
                 # Like IoX, the read runs until STOP cancels it.
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(self._stop.wait(), 30)
+                async def chat() -> None:
+                    while self.chatter:
+                        await self._broadcast([_event("ST", "255", "11 22 33 1")])
+                        await asyncio.sleep(0.05)
+
+                chatting = asyncio.ensure_future(chat())
+                try:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self._stop.wait(), 30)
+                finally:
+                    chatting.cancel()
                 return web.Response(status=501)
             await self._broadcast([_event("_5", "1")])
-            if reading and node not in tables:
+            if reading and self.misreads.get(node):
+                records = self.misreads[node].pop(0)
+            elif reading and node not in tables:
                 await self._broadcast([_event("_5", "0")])
                 return web.Response(status=501)
-            await self._broadcast([*_table(action, node, tables.get(node, [])), _event("_5", "0")])
+            else:
+                records = tables.get(node, [])
+            if reading and node in self.slow:
+                for event in _table(action, node, records):
+                    await asyncio.sleep(self.slow[node])
+                    await self._broadcast([event])
+                await self._broadcast([_event("_5", "0")])
+            else:
+                await self._broadcast([*_table(action, node, records), _event("_5", "0")])
         return web.Response(
             text='<?xml version="1.0" encoding="UTF-8"?><s:Envelope><s:Body><UDIDefaultResponse><status>200</status></UDIDefaultResponse></s:Body></s:Envelope>',
             content_type="text/xml",
