@@ -69,8 +69,12 @@ class ProgramsExport:
     variables: tuple[Variable, ...]
     bodies_read: int
     """How many D2D files the export read."""
-    unlisted: tuple[int, ...]
-    """Ids of D2D files that match no program `/rest/programs` lists."""
+    unlisted: tuple[Program, ...]
+    """Programs with a D2D file that `/rest/programs` does not list, built from the file alone.
+
+    IoX leaves out a program whose Devices are all gone from the Controller,
+    but keeps its file, so it can still hold a variable.
+    """
     references: Mapping[int, tuple[Reference, ...]]
     duplicates: Mapping[int, tuple[PossibleDuplicate, ...]]
 
@@ -90,17 +94,21 @@ async def export(iox: IoxClient, files: IoxFiles, ha: HaClient) -> ProgramsExpor
     network = await iox.network()
     bodies = await files.program_bodies()
     programs = tuple(replace(program, body=bodies.get(program.id)) for program in await iox.programs())
+    listed = {program.id for program in programs}
+    unlisted = tuple(Program.from_file(number, body) for number, body in sorted(bodies.items()) if number not in listed)
     registry = await ha.registry()
     automations = await ha.automations()
     references = {
-        program.id: program_references(program.body, network, registry) for program in programs if program.body
+        program.id: program_references(program.body, network, registry)
+        for program in (*programs, *unlisted)
+        if program.body
     }
     return ProgramsExport(
         network=network,
         programs=programs,
         variables=tuple(await iox.variables()),
         bodies_read=len(bodies),
-        unlisted=tuple(sorted(set(bodies) - {program.id for program in programs})),
+        unlisted=unlisted,
         references=references,
         duplicates={
             number: possible_duplicates(found, automations, registry) for number, found in references.items()
@@ -163,7 +171,10 @@ def render(result: ProgramsExport) -> str:
     folders = sorted((p for p in result.programs if p.is_folder), key=result.path)
     programs = [p for p in result.programs if not p.is_folder]
     undecoded = sum(
-        isinstance(statement, Undecoded) for p in result.programs if p.body for statement in p.body.statements
+        isinstance(statement, Undecoded)
+        for p in (*result.programs, *result.unlisted)
+        if p.body
+        for statement in p.body.statements
     )
     lines = [
         f"IoX programs: {len(programs)} programs in {len(folders)} folders",
@@ -173,8 +184,10 @@ def render(result: ProgramsExport) -> str:
     if result.unlisted:
         count = len(result.unlisted)
         lines.append(
-            f"{count} D2D file{' matches' if count == 1 else 's match'} no listed program: "
-            + ", ".join(f"{number:04X}" for number in result.unlisted)
+            f"{count} program{'' if count == 1 else 's'} IoX doesn't list, read from "
+            + ("its D2D file" if count == 1 else "their D2D files")
+            + " only: "
+            + ", ".join(program.iox_id for program in result.unlisted)
         )
     lines.append("")
     folder_ids = {folder.id for folder in folders}
@@ -190,6 +203,12 @@ def render(result: ProgramsExport) -> str:
             lines.append(f"  {program.name}  [{program.iox_id}]  {_state(program)}")
             lines += _indent(_entry(program, result), 4)
         lines.append("")
+    if result.unlisted:
+        lines.append("Not listed by IoX (D2D file only; state unknown)")
+        for program in result.unlisted:
+            lines.append(f"  {program.name}  [{program.iox_id}]  in {result.path(program) or 'no folder'}")
+            lines += _indent(_entry(program, result), 4)
+        lines.append("")
     lines += _variables(result)
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -200,9 +219,13 @@ def _variables(result: ProgramsExport) -> list[str]:
     for kind, found in kinds.items():
         lines.append(f"  {kind.name.capitalize()}")
         for variable in found:
-            users = sorted(
-                p.name for p in result.programs if p.body is not None and variable.ref in p.body.variables
-            )
+            users = [
+                name
+                for found, suffix in ((result.programs, ""), (result.unlisted, " (not listed)"))
+                for name in sorted(
+                    f"{p.name}{suffix}" for p in found if p.body is not None and variable.ref in p.body.variables
+                )
+            ]
             facts = [f"value {variable.value}", f"init {variable.init}"]
             if variable.precision:
                 facts.append(f"precision {variable.precision}")
@@ -223,6 +246,8 @@ def _entry(program: Program, result: ProgramsExport) -> list[str]:
     lines = _body(program.body, result)
     references = result.references.get(program.id, ())
     lines += ["Devices:", *_indent([_reference(r) for r in references], 2)] if references else ["Devices: none"]
+    if program in result.unlisted and references and all(isinstance(r.target, str) for r in references):
+        lines.append("Every Device or Scene it names is gone from the Controller, which is why IoX doesn't list it.")
     duplicates = result.duplicates.get(program.id, ())
     if duplicates:
         lines.append("Possible duplicates in HA (automations that reference the same Devices):")

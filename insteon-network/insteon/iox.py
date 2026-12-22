@@ -766,6 +766,8 @@ def parse_program_body(text: str, source: str = "D2D file") -> tuple[int, Body]:
         then=_actions(trigger.find("then")),
         otherwise=_actions(trigger.find("else")),
         comment=(trigger.findtext("comment") or "").strip(),
+        name=(trigger.findtext("name") or "").strip(),
+        parent=int(parent) if (parent := (trigger.findtext("parent") or "").strip()).isdigit() else None,
     )
 
 

@@ -74,6 +74,8 @@ Without options, this command is read-only. It exports every IoX program and var
 
 Each variable shows its type, id, name, value, init, and the programs that use it.
 
+`/rest/programs` leaves out a program when every Device it names is gone from the Controller, but IoX keeps its D2D file. The export counts such programs at the top and prints each one, from its file, under "Not listed by IoX", with its folder, body and Devices. IoX doesn't report its state. A variable such a program uses shows it as `<name> (not listed)`, so it doesn't read as `used by no program`. Whether eisy-ui shows such a program, and so can delete it, is unverified.
+
 The list comes from `/rest/programs` and `/rest/vars`. The bodies come from the D2D files (`/var/isy/FILES/CONF/D2D/*.PGM`) over SSH. Only root can read them, so the tool runs one `tar` under `sudo -S` and sends the SSH password on stdin, never on a command line. Statements are decoded in the shapes IoX 6.0.5 writes. Any other shape is printed raw as `[not decoded]` and counted at the top, and a file that will not parse is printed whole as `[file not parsed]`, so no logic is dropped silently. The Devices such statements name still count toward possible duplicates.
 
 What HA automations reference comes from Home Assistant's own `search/related`: the entities and devices an automation names. An automation that reaches a Device only through an area or label isn't matched.
@@ -84,7 +86,7 @@ A program is retired once its Home Assistant replacement is live (ADR 0012), in 
 
 1. `programs --disable PROGRAM…` stops it running. Each PROGRAM is a program or folder id as the export prints it (`000A`), or an IoX name in any case; an id wins over a name. A folder means every program in it and in its subfolders. A name that matches more than one program or folder fails and lists their ids.
 2. Watch for a week. If something breaks, `programs --enable PROGRAM…` turns it back on.
-3. Delete the programs, then their folders once empty, then the variables they used, by hand in eisy-ui. Delete a stale variable that no program uses, which the export shows as `used by no program`, the same way.
+3. Delete the programs, then their folders once empty, then the variables they used, by hand in eisy-ui. Delete a stale variable that no program uses, which the export shows as `used by no program`, the same way. A variable used only by a program IoX doesn't list shows `(not listed)` after that program's name; it isn't stale.
 
 `--disable` and `--enable` use `/rest/programs/<id>/disable|enable`, on the rails: a dry run until `--apply`, then the lock and the IoX backup first. A program already in the asked state is listed and left alone; if every program is, nothing is backed up. After applying, the tool reads `/rest/programs` again and lists any program whose state did not change, and exits with an error. Running the same command again retries only those.
 

@@ -222,6 +222,7 @@ Body: `<command>G_ISY_ALL|G_DEV_ALL|G_PLM_ALL|STOP</command><node>AA BB CC 1</no
 1. List with `/rest/programs?subfolders=true`. Ids are four hex digits (`000A`), and `parentId` names the folder. Folders carry `status` but no `enabled` or `runAtStartup`. **H**, **V**
 2. Bodies: read `/var/isy/FILES/CONF/D2D/*.PGM` over SSH, under `sudo`. **V** Alternatives: SOAP `GetSysConf` [ISYlib] (**V**, unpublished), or `GET /api/triggers` for a JSON AST [NUCORE-wrapper] (**H**, needs the portal account).
 3. Bodies use raw IDs. Resolve them against `/rest/nodes` and the variable definitions.
+4. `/rest/programs` leaves out a program when every node it names is gone from `/rest/nodes`, but its D2D file stays. Seen on IoX 6.0.5 (2026-12-22): three programs whose Devices had been removed weren't listed, though their files were unchanged since before the removals. A fourth was missing while its Device was gone, and came back once that address was a node again. The answer was the same on every query. So build the program list from the D2D files as well as `/rest/programs`. **V**
 
 ### The D2D format
 Decoded from the Controller's own files (IoX 6.0.5, 31 files, 83 statements). **V** for the shapes below; IoX has other statement types (schedules, control events, notifications, program calls) whose shapes were not seen here.
