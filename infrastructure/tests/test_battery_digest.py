@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant
 
 from testing.automations import async_setup_automations, blueprint_automation
 from testing.clock import Clock
-from testing.phones import Phone
+from testing.phones import Phone, record_notify_calls
 from testing.sensors import Sensors
 
 BLUEPRINT = "infrastructure/blueprints/automation/infrastructure_battery_digest.yaml"
@@ -418,15 +418,7 @@ async def test_an_excluded_entity_is_not_listed(digest: Digest) -> None:
 async def test_only_the_administrator_is_notified(
     digest: Digest, recipient: Phone, other_recipient: Phone
 ) -> None:
-    notify_calls: list[str] = []
-    digest.hass.bus.async_listen(
-        "call_service",
-        lambda event: notify_calls.append(
-            f"{event.data['domain']}.{event.data['service']}"
-        )
-        if event.data["domain"] == "notify"
-        else None,
-    )
+    notify_calls = record_notify_calls(digest.hass)
     await digest.battery("sensor.example_lock_battery", 15, "Example Lock Battery")
     await digest.start()
 
