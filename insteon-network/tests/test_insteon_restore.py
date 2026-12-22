@@ -163,6 +163,36 @@ async def test_a_powered_device_whose_links_still_differ_reports_pending_writes_
     assert "Set" not in text
 
 
+async def test_a_read_after_the_write_that_differs_is_read_again_and_a_misread_leaves_no_pending_writes(
+    iox_url: str, eisy_ssh: SshEndpoint, fake_iox: FakeIox, tmp_path: Path
+) -> None:
+    # Live, an 8-button keypad's read dropped a record that the next read held (2026-12-22).
+    fake_iox.expected["11 22 33 1"] = list(KEYPAD_LINKS)
+    fake_iox.actual["11 22 33 1"] = [Rec(0xA2, 0, 0x2A2B2C)]
+    fake_iox.misreads["11 22 33 1"] = [[Rec(0xA2, 0, 0x2A2B2C)]]
+    fake_iox.trailing_wh.add("11 22 33 1")
+
+    result, asked = await run(iox_url, eisy_ssh, tmp_path, "Example Keypad", apply=True)
+
+    assert fake_iox.device_reads() == ["11 22 33 1", "11 22 33 1"]
+    assert result.write is not None and result.write.written and not result.write.pending
+    assert "Pending Writes remain" not in render(result)
+
+
+async def test_links_that_differ_on_both_reads_after_the_write_are_pending_writes(
+    iox_url: str, eisy_ssh: SshEndpoint, fake_iox: FakeIox, tmp_path: Path
+) -> None:
+    fake_iox.expected["11 22 33 1"] = list(KEYPAD_LINKS)
+    fake_iox.actual["11 22 33 1"] = [Rec(0xA2, 0, 0x2A2B2C)]
+    fake_iox.trailing_wh.add("11 22 33 1")
+    fake_iox.keeps_links.add("11 22 33 1")
+
+    result, asked = await run(iox_url, eisy_ssh, tmp_path, "Example Keypad", apply=True)
+
+    assert fake_iox.device_reads() == ["11 22 33 1", "11 22 33 1"]
+    assert result.write is not None and result.write.pending
+
+
 async def test_a_powered_device_that_does_not_answer_the_read_after_its_write_is_reported_unresponsive(
     iox_url: str, eisy_ssh: SshEndpoint, fake_iox: FakeIox, tmp_path: Path
 ) -> None:

@@ -21,9 +21,9 @@ from insteon.address import InsteonAddress
 from insteon.ha import HaRegistry
 from insteon.iox import DEVICE_READ_TIMEOUT, DeviceUnresponsive, IoxClient
 from insteon.network import Device, Link, Modem, Network, Scene
-from insteon.rails import Rails, hold_set
+from insteon.rails import Rails, hold_set, read_again_if_differs
 from insteon.resolve import resolve_device
-from insteon.table_audit import Difference, StaleLink, TableAudit, agreed, audit_table, in_use
+from insteon.table_audit import Difference, StaleLink, TableAudit, audit_table, in_use
 
 DEFAULT_TIMEOUT = DEVICE_READ_TIMEOUT
 
@@ -153,19 +153,16 @@ async def audit_devices(
     for device in to_read:
         if device.address not in held:
             continue
-        table = compare(device, held[device.address])
-        if table.differs and not device.battery:
-            # A read over a weak signal can drop or garble a record: report
-            # only what a second read agrees on. A Battery Device has left
-            # linking mode by now, so it is not read again.
-            progress(f"{device.address} {device.name}: differs; reading its Links again to rule out a misread")
-            try:
-                again = await iox.device_links(device.primary, timeout=timeout)
-            except DeviceUnresponsive as error:
-                progress(f"{device.address} {device.name}: no second read ({error}); reporting the first")
-            else:
-                table = agreed(table, compare(device, again))
-        tables.append(table)
+        tables.append(
+            await read_again_if_differs(
+                iox,
+                device,
+                compare(device, held[device.address]),
+                lambda links, d=device: compare(d, links),
+                timeout=timeout,
+                progress=progress,
+            )
+        )
     if modem_links is not None:
         scope = {device.address for device in devices}
         held_by_modem = [link for link in modem_links if not named or link.address in scope]

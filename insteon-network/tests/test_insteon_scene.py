@@ -139,7 +139,7 @@ async def test_after_a_trailing_wh_only_the_member_whose_links_still_differ_has_
 
     result = await run(iox_url, ha_url, eisy_ssh, tmp_path, scene_command.delete("Example Three-Way"), apply=True)
 
-    assert fake_iox.device_reads() == ["11 22 33 1", "AA BB CC 1"]
+    assert fake_iox.device_reads() == ["11 22 33 1", "AA BB CC 1", "AA BB CC 1"]  # the Dimmer, read again
     assert [w.pending for w in result.writes.writes] == [False, True]
     text = scene_command.render(result)
     assert "11.22.33 Example Keypad" not in text
