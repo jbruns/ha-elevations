@@ -21,12 +21,12 @@ cards:
     title: null
 - type: entities
   entities:
-  - entity: light.wled
+  - entity: light.wled_xmastree
     name: Christmas Tree
     icon: mdi:pine-tree
-  - entity: number.wled_intensity
-    name: Brightness
+  - entity: number.wled_xmastree_intensity
+    name: Effect intensity
     icon: mdi:brightness-6
-  - entity: select.wled_preset
+  - entity: select.wled_xmastree_preset
     name: Preset
   title: Christmas Tree
