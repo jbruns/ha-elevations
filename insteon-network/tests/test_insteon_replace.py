@@ -432,7 +432,8 @@ async def test_after_a_trailing_wh_the_new_device_has_pending_writes_only_if_its
 
     result = await run(iox_url, ha_url, eisy_ssh, tmp_path, repo, apply=True)
 
-    assert fake_iox.device_reads() == ["7A 7B 7C 1"]
+    # Links that differ are read again, to rule out a misread.
+    assert fake_iox.device_reads() == ["7A 7B 7C 1"] * (2 if pending else 1)
     assert result.write is not None and result.write.pending is pending
     text = render(result)
     assert ("Pending Writes remain: its Links still differ from the Controller's" in text) is pending

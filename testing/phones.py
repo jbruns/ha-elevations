@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util import slugify
 from pytest_homeassistant_custom_component.common import (
@@ -40,6 +40,24 @@ def add_phone(hass: HomeAssistant, name: str) -> Phone:
     )
     calls = async_mock_service(hass, "notify", f"mobile_app_{slug}")
     return Phone(device.id, f"notify.mobile_app_{slug}", calls)
+
+
+def record_notify_calls(hass: HomeAssistant) -> list[str]:
+    """Every notify service called from now on, as `notify.<service>`, in order.
+
+    The listener is a callback, so it records on the event loop as the call
+    is made. A plain function would run in the executor, and a test that
+    reads the list right after letting runs start could miss the last call.
+    """
+    calls: list[str] = []
+
+    @callback
+    def record(event: Event) -> None:
+        if event.data["domain"] == "notify":
+            calls.append(f"notify.{event.data['service']}")
+
+    hass.bus.async_listen("call_service", record)
+    return calls
 
 
 @pytest.fixture

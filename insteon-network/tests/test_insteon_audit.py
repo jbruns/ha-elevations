@@ -241,6 +241,86 @@ async def test_a_device_that_answers_too_slowly_is_unresponsive_not_a_crash(
     assert "Unresponsive Devices (1)" in text
 
 
+async def test_a_difference_a_second_read_does_not_repeat_was_a_misread_and_is_not_reported(
+    iox_url: str, network: FakeIox, tmp_path: Path
+) -> None:
+    # Live, a keypad's read dropped one Link and the next read held it (2026-12-22).
+    network.misreads["AA BB CC 1"] = [network.actual["AA BB CC 1"][:3]]
+
+    text = await report(iox_url, tmp_path)
+
+    assert network.device_reads().count("AA BB CC 1") == 2
+    assert "No differences." in text
+
+
+async def test_a_difference_both_reads_agree_on_is_reported(iox_url: str, network: FakeIox, tmp_path: Path) -> None:
+    network.actual["AA BB CC 1"] = network.actual["AA BB CC 1"][:3]
+
+    text = await report(iox_url, tmp_path)
+
+    assert network.device_reads().count("AA BB CC 1") == 2
+    assert "Differences (1, in 1 tables)" in text
+    assert "    missing  responds to 11.22.33 Example Keypad group 3" in text
+
+
+async def test_only_the_differences_both_reads_agree_on_are_reported(
+    iox_url: str, network: FakeIox, tmp_path: Path
+) -> None:
+    held = network.actual["AA BB CC 1"]
+    network.misreads["AA BB CC 1"] = [[*held[:3], Rec(0xE2, 9, NOWHERE + 1)]]
+    network.actual["AA BB CC 1"] = [*held[:3], Rec(0xE2, 7, KEYPAD)]
+
+    text = await report(iox_url, tmp_path)
+
+    assert "    missing  responds to 11.22.33 Example Keypad group 3" in text
+    assert "group 7" not in text and "group 9" not in text
+
+
+async def test_a_data_difference_both_reads_show_is_reported_even_when_one_read_garbles_the_value(
+    iox_url: str, network: FakeIox, tmp_path: Path
+) -> None:
+    held = network.actual["AA BB CC 1"]
+    network.misreads["AA BB CC 1"] = [[*held[:3], Rec(0xA2, 3, KEYPAD, 0x811F01)]]
+    network.actual["AA BB CC 1"] = [*held[:3], Rec(0xA2, 3, KEYPAD, 0x801F01)]
+
+    text = await report(iox_url, tmp_path)
+
+    assert (
+        "    data     responds to 11.22.33 Example Keypad group 3: holds 80 1F 01, the Controller expects FF 1F 01"
+        in text
+    )
+
+
+async def test_a_table_in_agreement_is_read_once(iox_url: str, network: FakeIox, tmp_path: Path) -> None:
+    await run_audit(iox_url, tmp_path)
+
+    reads = network.device_reads()
+    assert "AA BB CC 1" in reads and len(reads) == len(set(reads))
+
+
+async def test_a_named_battery_device_that_differs_is_not_read_again(
+    iox_url: str, network: FakeIox, tmp_path: Path
+) -> None:
+    network.actual["5A 5B 5C 1"] = []
+
+    text = render(await run_audit(iox_url, tmp_path, names=["5A.5B.5C"], prompt=lambda _: "", read_modem_links=False))
+
+    assert network.device_reads() == ["5A 5B 5C 1"]
+    assert "missing" in text
+
+
+async def test_a_device_that_stops_answering_on_the_second_read_keeps_its_first(
+    iox_url: str, network: FakeIox, tmp_path: Path
+) -> None:
+    network.misreads["AA BB CC 1"] = [network.actual["AA BB CC 1"][:3]]
+    del network.actual["AA BB CC 1"]
+
+    text = await report(iox_url, tmp_path)
+
+    assert "No Unresponsive Devices." in text
+    assert "    missing  responds to 11.22.33 Example Keypad group 3" in text
+
+
 async def test_the_audit_reports_progress_for_each_device(iox_url: str, network: FakeIox, tmp_path: Path) -> None:
     messages: list[str] = []
     del network.actual["A B C 1"]

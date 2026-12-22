@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 
 from testing.automations import async_setup_automations, blueprint_automation
 from testing.clock import Clock
-from testing.phones import Phone
+from testing.phones import Phone, record_notify_calls
 from testing.sensors import Sensors
 
 BLUEPRINT = "infrastructure/blueprints/automation/infrastructure_failure_notifications.yaml"
@@ -416,15 +416,7 @@ async def test_a_numeric_value_already_past_the_limit_at_start_is_not_notified(
 async def test_only_the_administrator_is_notified(
     monitor: Monitor, recipient: Phone, other_recipient: Phone
 ) -> None:
-    notify_calls: list[str] = []
-    monitor.hass.bus.async_listen(
-        "call_service",
-        lambda event: notify_calls.append(
-            f"{event.data['domain']}.{event.data['service']}"
-        )
-        if event.data["domain"] == "notify"
-        else None,
-    )
+    notify_calls = record_notify_calls(monitor.hass)
     await failed(monitor)
     await monitor.set(FIRST, "on")
 

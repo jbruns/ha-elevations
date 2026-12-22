@@ -33,9 +33,9 @@ from pathlib import Path
 from typing import Protocol
 
 from insteon.ha import HaClient
-from insteon.iox import DeviceUnresponsive, IoxClient, IoxError, IoxFiles, Write
-from insteon.network import Device
-from insteon.table_audit import audit_table
+from insteon.iox import DEVICE_READ_TIMEOUT, DeviceUnresponsive, IoxClient, IoxError, IoxFiles, Write
+from insteon.network import Device, Link
+from insteon.table_audit import TableAudit, agreed, audit_table
 
 
 class LockHeld(RuntimeError):
@@ -210,8 +210,39 @@ async def confirm_write(iox: IoxClient, device: Device, write: Write) -> DeviceW
     except DeviceUnresponsive as error:
         return DeviceWrite(device, written=True, pending=True, unresponsive=str(error))
     network, modem = await iox.network(), await iox.modem()
-    table = audit_table(device.address, await iox.expected_links(device.primary), held, network, modem.address)
+    expected = await iox.expected_links(device.primary)
+
+    def compare(links: Sequence[Link]) -> TableAudit:
+        return audit_table(device.address, expected, links, network, modem.address)
+
+    table = await read_again_if_differs(iox, device, compare(held), compare)
     return DeviceWrite(device, written=True, pending=table.differs)
+
+
+async def read_again_if_differs(
+    iox: IoxClient,
+    device: Device,
+    table: TableAudit,
+    compare: Callable[[Sequence[Link]], TableAudit],
+    *,
+    timeout: float = DEVICE_READ_TIMEOUT,
+    progress: Callable[[str], None] = lambda message: None,
+) -> TableAudit:
+    """`table`, or, when it differs, only what a second read of the powered `device` agrees on.
+
+    A read over a weak signal can drop or garble a record (research/iox-api.md
+    §4). A Battery Device has left linking mode by now, so it is not read
+    again; nor is a Device that fails the second read, whose first read stands.
+    """
+    if not table.differs or device.battery:
+        return table
+    progress(f"{device.address} {device.name}: differs; reading its Links again to rule out a misread")
+    try:
+        again = await iox.device_links(device.primary, timeout=timeout)
+    except DeviceUnresponsive as error:
+        progress(f"{device.address} {device.name}: no second read ({error}); reporting the first")
+        return table
+    return agreed(table, compare(again))
 
 
 @dataclass

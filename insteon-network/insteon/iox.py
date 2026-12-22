@@ -66,9 +66,13 @@ _CONTROLLER = "16"
 # `_2` record actions: 1 a Modem record (G_PLM_ALL), 2 a record read from a
 # Device (G_DEV_ALL), 3 a record the Controller expects (G_ISY_ALL).
 _MODEM_RECORD, _DEVICE_RECORD, _EXPECTED_RECORD = "1", "2", "3"
-# Seconds to wait for one Device's Links. IoX itself gives up on a Device that
-# does not answer after about 22 s; old Devices answer slowly but steadily.
+# Seconds a Device may send no Link before it is Unresponsive. IoX itself gives
+# up on a Device that does not answer after about 22 s; old Devices answer
+# slowly but steadily.
 DEVICE_READ_TIMEOUT = 120.0
+# Seconds one Device's whole Link read may take. Over a weak signal a keypad's
+# 72 Links took about 150 s live (2026-12-22).
+DEVICE_READ_LIMIT = 900.0
 # Seconds to wait for events still in flight after a streaming call returns.
 _STREAM_GRACE = 5.0
 # Seconds to wait for one write to settle. A Restore rewrites a whole table;
@@ -115,6 +119,10 @@ class IoxError(RuntimeError):
         super().__init__(message)
         self.status = status
         """The HTTP status IoX answered with, if that was the failure."""
+
+
+class _Silent(TimeoutError):
+    """A Link read got no record for longer than its silence allows."""
 
 
 class DeviceUnresponsive(IoxError):
@@ -347,17 +355,21 @@ class IoxClient:
         except TimeoutError as error:
             raise IoxError(f"the expected Links of {device.device} took over {timeout:.0f} s") from error
 
-    async def device_links(self, device: ButtonAddress, *, timeout: float = DEVICE_READ_TIMEOUT) -> list[Link]:
+    async def device_links(
+        self, device: ButtonAddress, *, timeout: float = DEVICE_READ_TIMEOUT, limit: float = DEVICE_READ_LIMIT
+    ) -> list[Link]:
         """Read the Links a Device holds (`G_DEV_ALL`), over the network.
 
         `device` is the Device's primary Button address. A dimmer with 6 records takes
         about 6 s; old Devices take much longer. When the Device does not
-        answer, IoX gives up after about 22 s with HTTP 501. Either that or
-        no end within `timeout` seconds raises DeviceUnresponsive; on a timeout
-        the read is stopped (`STOP`), so the Modem is free for the next one.
+        answer, IoX gives up after about 22 s with HTTP 501. Either that, no
+        Link for `timeout` seconds, or no end within `limit` seconds raises
+        DeviceUnresponsive. A slow Device that keeps sending Links is read in
+        full. On a timeout the read is stopped (`STOP`), so the Modem is free
+        for the next one.
         """
         try:
-            return await self._read_links("G_DEV_ALL", device.iox, _DEVICE_RECORD, timeout=timeout)
+            return await self._read_links("G_DEV_ALL", device.iox, _DEVICE_RECORD, timeout=limit, silence=timeout)
         except TimeoutError as error:
             with contextlib.suppress(IoxError):
                 await self.soap(
@@ -365,23 +377,35 @@ class IoxClient:
                     {"command": "STOP", "node": device.iox, "option": "", "flag": 1, "CDATA": ""},
                     timeout=10,
                 )
-            raise DeviceUnresponsive(f"{device.device} did not answer within {timeout:g} s") from error
+            if isinstance(error, _Silent):
+                raise DeviceUnresponsive(f"{device.device} did not answer within {timeout:g} s") from error
+            raise DeviceUnresponsive(f"{device.device} did not send all its Links within {limit:g} s") from error
         except IoxError as error:
             if error.status == 501:
                 raise DeviceUnresponsive(f"{device.device} did not answer; IoX gave up (HTTP 501)") from error
             raise
 
-    async def _read_links(self, command: str, node: str, action: str, *, timeout: float) -> list[Link]:
+    async def _read_links(
+        self, command: str, node: str, action: str, *, timeout: float, silence: float | None = None
+    ) -> list[Link]:
         """Run one `DeviceSpecific` Link-table read and collect its `_2` records.
 
         The read ends when the call has returned and either a record with flags
         0 (the end of a Device's table) or not busy (`_5` 0) has arrived, or a
         short grace after the call returns passes with no events. Raises
-        TimeoutError after `timeout` seconds, and IoxError if the call fails.
+        TimeoutError after `timeout` seconds, _Silent (a TimeoutError) when
+        `silence` seconds pass with no record while the call runs, and
+        IoxError if the call fails.
         """
         records: list[Link] = []
         busy = ended = False
         getter: asyncio.Future[Event] | None = None
+        loop = asyncio.get_running_loop()
+        last_record = loop.time()
+
+        def silence_left(now: float) -> float | None:
+            return None if silence is None else max(0.0, last_record + silence - now)
+
         async with self.events() as queue:
             call = asyncio.create_task(
                 self.soap(
@@ -399,18 +423,21 @@ class IoxClient:
                         getter = asyncio.ensure_future(queue.get())
                         done, _ = await asyncio.wait(
                             {getter, *waiting},
-                            timeout=None if waiting else _STREAM_GRACE,
+                            timeout=silence_left(loop.time()) if waiting else _STREAM_GRACE,
                             return_when=asyncio.FIRST_COMPLETED,
                         )
+                        if not done:
+                            getter.cancel()
+                            if waiting:
+                                raise _Silent(f"no record from {node} for {silence:g} s")
+                            break
                         if getter not in done:
                             getter.cancel()
-                            if call.done():
-                                call.result()  # raises if the call failed
-                            if not waiting:
-                                break
+                            call.result()  # raises if the call failed
                             continue
                         event = getter.result()
                         if event.control == "_2" and event.action == action:
+                            last_record = loop.time()
                             link = _link(event.info)
                             if link.flags == 0:
                                 ended = True

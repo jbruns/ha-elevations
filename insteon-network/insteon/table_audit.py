@@ -99,6 +99,27 @@ def audit_table(
     return TableAudit(owner, tuple(differences), tuple(stale))
 
 
+def agreed(first: TableAudit, second: TableAudit) -> TableAudit:
+    """What two reads of the same table agree on: `second`'s differences and Stale Links that `first` has too.
+
+    A read over a weak signal can drop or garble a record; a difference only
+    one read shows is such a misread. A `data` difference matches on the Link
+    alone, since a garbled read changes the value but not the difference;
+    the value reported is `second`'s.
+    """
+    differences = {_difference_key(entry) for entry in first.differences}
+    stale = {(_identity(entry.link), entry.expected) for entry in first.stale}
+    return TableAudit(
+        second.owner,
+        tuple(entry for entry in second.differences if _difference_key(entry) in differences),
+        tuple(entry for entry in second.stale if (_identity(entry.link), entry.expected) in stale),
+    )
+
+
+def _difference_key(entry: Difference) -> tuple[str, tuple[int, int, InsteonAddress]]:
+    return entry.kind, _identity(entry.link)
+
+
 def in_use(links: Iterable[Link]) -> list[Link]:
     return [link for link in links if link.in_use]
 
