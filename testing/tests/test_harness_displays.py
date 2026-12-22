@@ -55,7 +55,7 @@ def test_custom_card_manifest_names_repositories_and_versions() -> None:
 
     assert manifest["advanced-camera-card"] == {
         "repository": "dermotduffy/advanced-camera-card",
-        "installed_version": "v8.1.0",
+        "installed_version": "v8.2.0",
     }
 
 

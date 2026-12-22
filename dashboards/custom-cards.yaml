@@ -1,9 +1,9 @@
 # Custom cards that committed Displays may use.
-# Versions are read-only discovery from live HACS; upgrades are separate changes.
+# Versions are read-only discovery from the live Marketplace (HACS before 2026.11); upgrades are separate changes.
 custom_cards:
   advanced-camera-card:
     repository: dermotduffy/advanced-camera-card
-    installed_version: v8.1.0
+    installed_version: v8.2.0
   atomic-calendar-revive:
     repository: totaldebug/atomic-calendar-revive
     installed_version: v10.3.1
@@ -18,25 +18,25 @@ custom_cards:
     installed_version: 0.0.6
   button-card:
     repository: custom-cards/button-card
-    installed_version: v7.0.1
+    installed_version: v7.1.1
   card-mod:
     repository: thomasloven/lovelace-card-mod
     installed_version: v4.2.1
   clock-weather-card:
     repository: pkissling/clock-weather-card
-    installed_version: v2.9.5
+    installed_version: v3.2.0
   hourly-weather:
     repository: decompil3d/lovelace-hourly-weather
     installed_version: 7.1.1
   kiosk-mode:
     repository: NemesisRE/kiosk-mode
-    installed_version: v14.2.1
+    installed_version: v16.1.0
   mushroom:
     repository: piitaya/lovelace-mushroom
-    installed_version: v5.2.3
+    installed_version: v5.4.0
   simple-thermostat:
     repository: Wheemer/simple-thermostat
-    installed_version: v4.5.0
+    installed_version: v4.6.0
   stack-in-card:
     repository: custom-cards/stack-in-card
     installed_version: 0.2.0
