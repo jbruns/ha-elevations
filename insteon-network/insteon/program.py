@@ -82,12 +82,16 @@ Statement = Condition | SetVariable | Wait | Command | Undecoded
 
 @dataclass(frozen=True)
 class Body:
-    """A program's If, Then and Else, from its D2D file."""
+    """A program's If, Then and Else, from its D2D file, with the name and folder the file gives."""
 
     conditions: tuple[Statement, ...]
     then: tuple[Statement, ...]
     otherwise: tuple[Statement, ...]
     comment: str
+    name: str = ""
+    """The program's name, as its D2D file holds it."""
+    parent: int | None = None
+    """The folder its D2D file puts it in."""
 
     @property
     def statements(self) -> tuple[Statement, ...]:
@@ -121,7 +125,7 @@ class Body:
 
 @dataclass(frozen=True)
 class Program:
-    """One IoX program or program folder, as `/rest/programs` lists it."""
+    """One IoX program or program folder, as `/rest/programs` lists it, or as its D2D file alone holds it."""
 
     id: int
     name: str
@@ -136,6 +140,22 @@ class Program:
     last_finish: str | None
     body: Body | None = None
     """From its D2D file; None until read."""
+
+    @classmethod
+    def from_file(cls, number: int, body: Body) -> Program:
+        """A program `/rest/programs` does not list, from its D2D file; IoX reports no state for it."""
+        return cls(
+            id=number,
+            name=body.name or "(no name)",
+            parent=body.parent,
+            is_folder=False,
+            enabled=None,
+            run_at_startup=None,
+            status=None,
+            last_run=None,
+            last_finish=None,
+            body=body,
+        )
 
     @property
     def iox_id(self) -> str:

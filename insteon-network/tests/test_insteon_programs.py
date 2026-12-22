@@ -204,14 +204,78 @@ async def test_an_unreadable_d2d_file_is_shown_raw_and_the_export_goes_on(
     assert "Example Follow  [0004]" in text
 
 
-async def test_d2d_files_with_no_listed_program_are_reported(
+NOT_LISTED = (
+    b"<d2d><trigger><id>153</id><name>Example Gone Level</name><parent>2</parent><if><and />"
+    b'<status id="ST" node="DD EE FF 1" op="ISNOT"><var uom="51" type="2" id="2" /></status></if>'
+    b'<then><var id="2" type="2"><op>EQ</op><status id="ST" node="DD EE FF 1" uom="51"/></var></then>'
+    b"<else></else><comment></comment></trigger></d2d>"
+)
+
+
+async def test_a_program_iox_does_not_list_is_shown_from_its_d2d_file(
     iox_url: str, ha_url: str, eisy_ssh: SshEndpoint, fake_ssh: FakeEisySsh
 ) -> None:
-    fake_ssh.files["D2D/0099.PGM"] = (
-        b"<d2d><trigger><id>153</id><name>Example Orphan</name><parent>1</parent>"
-        b"<if></if><then></then><else></else><comment></comment></trigger></d2d>"
+    fake_ssh.files["D2D/0099.PGM"] = NOT_LISTED
+
+    text = await exported(iox_url, ha_url, eisy_ssh)
+
+    assert "1 program IoX doesn't list, read from its D2D file only: 0099" in text
+    assert "Not listed by IoX (D2D file only; state unknown)" in text.splitlines()
+    assert block(text, "Example Gone Level")[:8] == [
+        "Example Gone Level  [0099]  in My Programs/Example Folder/",
+        "If",
+        "Status unknown Button (DD.EE.FF 1) is not $s.Example_Unused",
+        "Then",
+        "$s.Example_Unused = Status unknown Button (DD.EE.FF 1)",
+        "Else",
+        "- No Actions -",
+        "Devices:",
+    ]
+
+
+async def test_a_program_iox_does_not_list_says_when_all_its_devices_are_gone(
+    iox_url: str, ha_url: str, eisy_ssh: SshEndpoint, fake_ssh: FakeEisySsh
+) -> None:
+    fake_ssh.files["D2D/0099.PGM"] = NOT_LISTED
+    fake_ssh.files["D2D/0098.PGM"] = (
+        b"<d2d><trigger><id>152</id><name>Example Half Gone</name><parent>2</parent><if><and />"
+        b'<status id="ST" node="DD EE FF 1" op="ISNOT"><var uom="51" type="2" id="2" /></status></if>'
+        b'<then><var id="2" type="2"><op>EQ</op><status id="ST" node="AA BB CC 1" uom="51"/></var></then>'
+        b"<else></else><comment></comment></trigger></d2d>"
     )
 
     text = await exported(iox_url, ha_url, eisy_ssh)
 
-    assert "1 D2D file matches no listed program: 0099" in text
+    assert block(text, "Example Gone Level")[-3:] == [
+        "unknown Device or Scene (DD EE FF 1): not on the Controller",
+        "Every Device or Scene it names is gone from the Controller, which is why IoX doesn't list it.",
+        "No HA automation references these Devices.",
+    ]
+    assert not any("why IoX hides it" in line for line in block(text, "Example Half Gone"))
+
+
+async def test_a_variable_used_only_by_a_program_iox_does_not_list_is_still_in_use(
+    iox_url: str, ha_url: str, eisy_ssh: SshEndpoint, fake_ssh: FakeEisySsh
+) -> None:
+    fake_ssh.files["D2D/0099.PGM"] = NOT_LISTED
+
+    text = await exported(iox_url, ha_url, eisy_ssh)
+
+    assert block(text, "IoX variables:")[-1] == (
+        "2  s.Example_Unused  value 0, init 5, changed 20260101 00:00:00; used by Example Gone Level (not listed)"
+    )
+
+
+async def test_an_unreadable_d2d_file_iox_does_not_list_is_counted_and_shown_raw(
+    iox_url: str, ha_url: str, eisy_ssh: SshEndpoint, fake_ssh: FakeEisySsh
+) -> None:
+    fake_ssh.files["D2D/0099.PGM"] = b"<d2d><trigger broken"
+
+    text = await exported(iox_url, ha_url, eisy_ssh)
+
+    assert "Bodies: 6 D2D files read over SSH; 3 statements not decoded" in text
+    assert block(text, "(no name)")[:3] == [
+        "(no name)  [0099]  in no folder",
+        "If",
+        "[file not parsed] <d2d><trigger broken",
+    ]
