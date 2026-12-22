@@ -74,7 +74,7 @@ Without options, this command is read-only. It exports every IoX program and var
 
 Each variable shows its type, id, name, value, init, and the programs that use it.
 
-`/rest/programs` leaves out a program when every Device it names is gone from the Controller, but IoX keeps its D2D file. The export counts such programs at the top and prints each one, from its file, under "Not listed by IoX", with its folder, body and Devices. IoX doesn't report its state. A variable such a program uses shows it as `<name> (not listed)`, so it doesn't read as `used by no program`. Whether eisy-ui shows such a program, and so can delete it, is unverified.
+`/rest/programs` leaves out a program when every Device it names is gone from the Controller, but IoX keeps its D2D file. The export counts such programs at the top and prints each one, from its file, under "Not listed by IoX", with its folder, body and Devices. IoX doesn't report its state. A variable such a program uses shows it as `<name> (not listed)`, so it doesn't read as `used by no program`. Deleting in eisy-ui removes such programs too: after the retirement on 2026-12-22, none of their D2D files remained.
 
 The list comes from `/rest/programs` and `/rest/vars`. The bodies come from the D2D files (`/var/isy/FILES/CONF/D2D/*.PGM`) over SSH. Only root can read them, so the tool runs one `tar` under `sudo -S` and sends the SSH password on stdin, never on a command line. Statements are decoded in the shapes IoX 6.0.5 writes. Any other shape is printed raw as `[not decoded]` and counted at the top, and a file that will not parse is printed whole as `[file not parsed]`, so no logic is dropped silently. The Devices such statements name still count toward possible duplicates.
 
