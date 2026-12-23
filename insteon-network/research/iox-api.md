@@ -72,6 +72,7 @@ Every call is an HTTP GET with Basic auth, except file uploads [WSSDK §6]. **H*
 ### Write
 - `/rest/nodes/<addr>/cmd/<CMD>[/p1..]` (DON, DOF, DFON, DFOF, BRT, DIM, QUERY ...) [REST-wiki]. **H**
 - `/rest/nodes/<addr>/set/<prop>/<val>`, e.g. OL (on level), RR (ramp rate) [REST-wiki]. **H**
+- PyISY sets them with `/rest/nodes/<addr>/cmd/OL/<0-255>` and `cmd/RR/<index>` (`pyisy-and-ha-isy994.md` §1), and `cmd/OL` set a dimmer's On Level on IoX 6.0.5 live (2026-11-24). `insteon replace` uses `cmd`. `/rest/status` gives each Button's OL and RR; a keypad's secondary Buttons have empty ones (`value=""`, uom 0). A Device with an empty OL ignores a local press's DON, so no `ST` follows. **V**
 - `/rest/nodes/<addr>/enable|disable` [REST-wiki]. **H**
 - `/rest/nodes/<addr>/write`, "writes all pending changes to the device". In [WSSDK §6.5] but missing from the current wiki. Untested on IoX. **M**
 - `/rest/batch/on|off` and `/rest/batteryPoweredWrites/on|off` [REST-wiki][WSSDK §6.1]. **H**

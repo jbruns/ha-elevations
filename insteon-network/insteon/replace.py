@@ -10,13 +10,19 @@ in this order:
    For a Battery Device, the Administrator holds NEW's Set button first.
 2. Reads the Controller again. Unless it no longer has OLD and still has NEW,
    the command stops here, with HA untouched, so every Reference still works.
-3. Saves the renames to make in the backup folder, then Reconciles HA: reloads
+3. Carries over on IoX what the Replace may not: renames NEW to OLD's name
+   (`RenameNode`), so `insteon refs NAME` and eisy-ui read as before and HA
+   names NEW's entities as it named OLD's; and sets each of NEW's
+   Buttons to the On Level and Ramp Rate OLD's Button of the same number had
+   (`LEVELS`), since a Device with no On Level ignores a local press. What
+   IoX refuses is reported, and the command goes on.
+4. Saves the renames to make in the backup folder, then Reconciles HA: reloads
    the isy994 integration, which removes OLD's entities, then removes the
    Stale HA Devices, OLD's among them.
-4. Renames each of NEW's entities to the ID of OLD's entity for the same
+5. Renames each of NEW's entities to the ID of OLD's entity for the same
    Button (`config/entity_registry/update`, `new_entity_id`), carrying over
    its display name, icon, area, labels, aliases and disabled and hidden state.
-5. Carries OLD's HA device area, name and labels over to NEW's HA device.
+6. Carries OLD's HA device area, name and labels over to NEW's HA device.
 
 So every Reference by entity ID works again with no edit. HA lets an entity
 take an ID that only a deleted entity held, so the renames come after the
@@ -25,13 +31,17 @@ settings and gives them back if its unique ID returns, which is why step 2
 makes sure IoX no longer has OLD: otherwise the reload would bring OLD's
 entities back. Before any rename, the tool checks that every old ID is free,
 in the registry and in the state machine, so a collision stops the renames
-before the first. From step 3 on, OLD's entities are gone from HA, so any
-failure prints the renames still to make by hand, which step 3 also saved.
+before the first. From step 4 on, OLD's entities are gone from HA, so any
+failure prints the renames still to make by hand, which step 4 also saved.
+
+The renames take NEW's own entity IDs away. Those are usually new, but HA
+gives an address it has had before its old IDs back (see `insteon add`), so
+the plan lists the References to them: after the Replace they name nothing.
 
 Entities are matched on (domain, Button number, suffix): `light` for Button 1
 matches `light` for Button 1, `number` for `1_OL` matches `number` for `1_OL`.
 If the Buttons don't match one for one, such as a dimmer replaced by a keypad,
-or an old entity has no counterpart, the command stops after step 2 and prints
+or an old entity has no counterpart, the command stops after step 3 and prints
 OLD's References for the Administrator to fix.
 
 References that name OLD's HA device instead of an entity, as device
@@ -39,11 +49,13 @@ triggers do, can't follow it: NEW has its own HA device. They are listed.
 
 `--resume` is for when IoX's Replace has run but HA was not Reconciled, as
 after a run that stopped at step 2 until IoX rebooted: the Controller no
-longer has OLD, but HA still has its entities. It skips steps 1 and 2.
+longer has OLD, but HA still has its entities. It skips steps 1 to 3: OLD's
+IoX name and levels went with it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -51,9 +63,9 @@ from pathlib import Path
 from typing import Any
 
 from insteon import refs as refs_command
-from insteon.address import InsteonAddress
+from insteon.address import ButtonAddress, InsteonAddress
 from insteon.ha import DOMAIN, HaClient, HaError, HaRegistry
-from insteon.iox import IoxClient, IoxError
+from insteon.iox import LEVELS, IoxClient, IoxError
 from insteon.network import Device, Network
 from insteon.prune import PruneResult, reload_isy994, remove_stale
 from insteon.rails import DeviceWrite, HaRegistryBackup, IoxBackup, Rails, write_device
@@ -66,7 +78,11 @@ _CARRIED = ("name", "icon", "area_id", "labels", "aliases")
 _STATES = ("disabled_by", "hidden_by")
 # What `search/related` finds naming an HA device that HA's config API can show.
 _DEVICE_USERS = ("automation", "script", "scene")
-# The renames step 3 saves in the backup folder before the reload.
+# Seconds to wait for IoX to show the levels step 3 set.
+LEVEL_SETTLE = 15.0
+# How the plan names each of `LEVELS`.
+_LEVEL_NAMES = {"OL": "On Level", "RR": "Ramp Rate"}
+# The renames step 4 saves in the backup folder before the reload.
 RENAMES_FILE = "replace-renames.json"
 
 
@@ -100,6 +116,26 @@ class Rename:
 
 
 @dataclass(frozen=True)
+class LevelCarry:
+    """One of OLD's Button levels, to set on NEW's Button of the same number."""
+
+    button: ButtonAddress
+    """NEW's Button."""
+    control: str
+    """One of `LEVELS`."""
+    value: int
+    current: int | None
+    """What NEW's Button held when planned; None when empty."""
+
+    def held_in(self, levels: dict[ButtonAddress, dict[str, int]]) -> int | None:
+        """What `levels`, as `IoxClient.levels` gives them, hold for this Button and control."""
+        return levels.get(self.button, {}).get(self.control)
+
+    def __str__(self) -> str:
+        return f"{self.button} {_LEVEL_NAMES[self.control]}"
+
+
+@dataclass(frozen=True)
 class DeviceReference:
     """An automation, script or scene that names OLD's HA device, which NEW doesn't inherit."""
 
@@ -125,6 +161,12 @@ class ReplacePlan:
     helpers: tuple[str, ...]
     """Other integrations' entities on OLD's HA device, such as `switch_as_x`, for a check by hand."""
     references: refs_command.RefsReport
+    name: str | None = None
+    """OLD's IoX name, for NEW, when they differ; None with `--resume`."""
+    levels: tuple[LevelCarry, ...] = ()
+    """OLD's Button levels that NEW's Buttons don't hold; none with `--resume`."""
+    new_references: refs_command.RefsReport | None = None
+    """References to the entity IDs of NEW's that the renames free; None when nothing names them."""
 
     @property
     def matched(self) -> bool:
@@ -144,6 +186,10 @@ class ReplaceResult:
     reconciled: PruneResult | None = None
     renamed: list[Rename] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
+    carried: list[str] = field(default_factory=list)
+    """What step 3 carried over on IoX."""
+    not_carried: list[str] = field(default_factory=list)
+    """What IoX refused in step 3. It doesn't stop the command: no Reference depends on it."""
     backup: Path | None = None
     iox_backup: Path | None = None
     renames_file: Path | None = None
@@ -215,6 +261,7 @@ async def replace(
                     f"has {old.address}, run this again with --resume to Reconcile HA"
                 )
                 return result
+            await _carry_on_iox(iox, plan, result, network, progress)  # 3
         result.applied = True
         if not plan.matched:
             result.stopped = (
@@ -224,19 +271,19 @@ async def replace(
             return result
 
         step = _Step(ha, plan, result, progress)
-        result.renames_file = _save_renames(folder, plan)  # 3
+        result.renames_file = _save_renames(folder, plan)  # 4
         try:
             progress("Reconciling HA: reloading the isy994 integration, then pruning")
             await reload_isy994(ha)
             result.reconciling = True
             result.reconciled = await remove_stale(iox, ha)
-            registry = await ha.registry()  # 4
+            registry = await ha.registry()  # 5
             problem = _blocked(plan, registry, await ha.entity_ids_with_state())
             if problem:
                 result.stopped = f"{problem}; no entity was renamed"
                 return result
             await _rename(step, registry)
-            await _carry_device(step)  # 5
+            await _carry_device(step, registry)  # 6
         except (HaError, IoxError) as error:
             result.stopped = f"Reconciling HA failed: {error}" + (
                 ""
@@ -244,6 +291,76 @@ async def replace(
                 else f". The reload did not run, so {old.address}'s entities are still in HA: run this again with --resume"
             )
     return result
+
+
+async def _carry_on_iox(
+    iox: IoxClient, plan: ReplacePlan, result: ReplaceResult, network: Network, progress: Callable[[str], None]
+) -> None:
+    """Give NEW OLD's IoX name and Button levels, unless IoX's Replace did. What IoX refuses is reported.
+
+    A timeout is reported too: IoX's Replace has run, so HA must still be Reconciled.
+    """
+    try:
+        await _carry_name(iox, plan, result, network.device(plan.new.address) or plan.new, progress)
+    except TimeoutError:
+        result.not_carried.append(f"IoX did not answer the rename to {plan.name!r}; rename it in eisy-ui")
+    try:
+        await _carry_levels(iox, plan, result, progress)
+    except (IoxError, TimeoutError) as error:
+        result.not_carried.append(f"the Button levels: {error or 'IoX did not answer'}; check them in eisy-ui")
+
+
+async def _carry_name(
+    iox: IoxClient, plan: ReplacePlan, result: ReplaceResult, new: Device, progress: Callable[[str], None]
+) -> None:
+    if plan.name is None:
+        return
+    if new.name == plan.name:
+        result.carried.append(f"IoX gave it the name {plan.name!r}")
+        return
+    progress(f"Renaming {new.label} to {plan.name!r} in IoX")
+    try:
+        await iox.rename_node(new.primary, plan.name)
+    except IoxError as error:
+        result.not_carried.append(f"IoX did not rename it to {plan.name!r} ({error}); rename it in eisy-ui")
+    else:
+        result.carried.append(f"renamed it to {plan.name!r} in IoX")
+
+
+async def _carry_levels(
+    iox: IoxClient, plan: ReplacePlan, result: ReplaceResult, progress: Callable[[str], None]
+) -> None:
+    """Set each level NEW's Button doesn't hold yet, then read them back until IoX holds them all, or `LEVEL_SETTLE`."""
+    if not plan.levels:
+        return
+    held = await iox.levels()
+    sent = []
+    for carry in plan.levels:
+        if carry.held_in(held) == carry.value:
+            result.carried.append(f"{carry}: IoX's Replace set it to {carry.value}")
+            continue
+        progress(f"Setting {carry} to {carry.value}")
+        try:
+            await iox.set_level(carry.button, carry.control, carry.value)
+        except IoxError as error:
+            result.not_carried.append(f"{carry} {carry.value} ({error}); set it in eisy-ui")
+            continue
+        sent.append(carry)
+    # IoX may show a level only once the Device has answered, and can answer a command the Device missed.
+    deadline = asyncio.get_running_loop().time() + LEVEL_SETTLE
+    held = await iox.levels()
+    while any(carry.held_in(held) != carry.value for carry in sent) and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(1)
+        held = await iox.levels()
+    for carry in sent:
+        if (now := carry.held_in(held)) == carry.value:
+            result.carried.append(f"set {carry} to {carry.value}")
+        else:
+            result.not_carried.append(f"{carry} {carry.value}: IoX holds {_level(now)}; set it in eisy-ui")
+
+
+def _level(value: int | None) -> str:
+    return "nothing" if value is None else str(value)
 
 
 def _save_renames(folder: Path, plan: ReplacePlan) -> Path:
@@ -311,9 +428,14 @@ def _blocked(plan: ReplacePlan, registry: HaRegistry, states: frozenset[str]) ->
     return None
 
 
-async def _carry_device(step: _Step) -> None:
-    """Give NEW's HA device the area, name and labels of OLD's."""
-    old, new = step.plan.old_ha_device, step.plan.new_ha_device
+async def _carry_device(step: _Step, registry: HaRegistry) -> None:
+    """Give NEW's HA device the area, name and labels of OLD's.
+
+    NEW's HA device is read as the reload left it: once step 3 renamed NEW in
+    IoX, HA already names it as OLD, and no name of the Administrator's is set.
+    """
+    old, planned = step.plan.old_ha_device, step.plan.new_ha_device
+    new = (registry.device(str(planned["id"])) or planned) if planned is not None else None
     if old is None or new is None:
         return
     changes: dict[str, Any] = {
@@ -378,6 +500,7 @@ async def _plan(
     extra = tuple(sorted(str(e["entity_id"]) for place, e in new_entities.items() if place not in old_entities))
 
     references = await refs_command.report(ha, old, network, registry, repo=repo)
+    freed = await refs_command.report(ha, new, network, registry, repo=repo, only={r.new_entity_id for r in renames})
     old_devices = ha_device_ids(old, network, registry)
     new_devices = ha_device_ids(new, network, registry)
     return ReplacePlan(
@@ -392,7 +515,25 @@ async def _plan(
         device_references=await _device_references(ha, old_devices),
         helpers=tuple(entity.entity_id for entity in references.entities if entity.platform != DOMAIN),
         references=references,
+        name=old.name if not resume and old.name and old.name != new.name else None,
+        levels=() if resume else _levels_to_carry(old, new, await iox.levels()),
+        new_references=freed if freed.referenced else None,
     )
+
+
+def _levels_to_carry(old: Device, new: Device, levels: dict[ButtonAddress, dict[str, int]]) -> tuple[LevelCarry, ...]:
+    """OLD's Button levels that NEW's Button of the same number doesn't hold."""
+    buttons = {button.address.button for button in new.buttons}
+    carries = []
+    for button in old.buttons:
+        if button.address.button not in buttons:
+            continue
+        target = ButtonAddress(new.address, button.address.button)
+        for control in LEVELS:
+            value, current = (levels.get(address, {}).get(control) for address in (button.address, target))
+            if value is not None and value != current:
+                carries.append(LevelCarry(target, control, value, current))
+    return tuple(carries)
 
 
 def _resolve_old(text: str, network: Network, registry: HaRegistry) -> Device:
@@ -492,17 +633,33 @@ def render(result: ReplaceResult) -> str:
         if result.write is not None and result.write.outcome:
             lines.append(f"   {new.label}: {result.write.outcome}")
     lines.append(f"2. Check the Controller no longer has {old.address}, and has {new.address}")
-    lines.append("3. Reconcile HA: reload the isy994 integration, then prune Stale HA Devices")
+    if plan.resume:
+        lines.append(
+            f"3. Not run (--resume): IoX no longer has {old.address}, so its name and Button levels can't be read; "
+            f"check {new.address}'s in eisy-ui"
+        )
+    else:
+        lines.append("3. Carry over on IoX what the Replace may not: the old name and Button levels")
+        if result.carried or result.not_carried:
+            lines += [f"   {carried}" for carried in result.carried]
+            lines += [f"   not carried: {problem}" for problem in result.not_carried]
+        else:
+            if plan.name is not None:
+                lines.append(f"   rename {new.label} to {plan.name!r} in IoX, unless the Replace gave it that name")
+            lines += [f"   {carry}: {_level(carry.current)} -> {carry.value}" for carry in plan.levels]
+            if plan.name is None and not plan.levels:
+                lines.append("   nothing to carry")
+    lines.append("4. Reconcile HA: reload the isy994 integration, then prune Stale HA Devices")
     if result.reconciled is not None:
         lines.append(f"   Pruned {len(result.reconciled.removed)} Stale HA Devices")
         lines += [f"   held: {d.name} ({', '.join(d.entity_ids)})" for d in result.reconciled.held]
     if plan.matched:
-        lines.append("4. Rename each new entity to the old entity's ID, with its name, area and state")
+        lines.append("5. Rename each new entity to the old entity's ID, with its name, area and state")
         lines += [f"   {rename.new_entity_id} -> {rename.entity_id}" for rename in plan.renames] or ["   none to rename"]
         lines += [f"   kept: {entity_id} (no old entity matches it)" for entity_id in plan.extra]
-        lines.append("5. Carry the HA device's area and name over to the new HA device")
+        lines.append("6. Carry the HA device's area and name over to the new HA device")
     else:
-        lines.append("4. Not run: the Buttons don't match one for one")
+        lines.append("5. Not run: the Buttons don't match one for one")
         lines += [f"   {mismatch}" for mismatch in plan.mismatches]
     lines += [f"   failed: {failure}" for failure in result.failures]
     sections.append("\n".join(lines))
@@ -515,6 +672,12 @@ def render(result: ReplaceResult) -> str:
         sections.append("\n".join(lines))
     if not plan.matched or (result.applied and not result.finished):
         sections.append(refs_command.render(plan.references).rstrip("\n"))
+    if plan.matched and plan.new_references is not None:
+        sections.append(
+            f"These name {new.label}'s entity IDs, which the renames take away, so afterwards they name nothing. "
+            "HA gave them back from an earlier Device at its address, most likely: fix them by hand\n"
+            + refs_command.render(plan.new_references).rstrip("\n")
+        )
     if plan.device_references:
         lines = ["These name the old HA device, which the new one does not inherit; edit them by hand afterwards"]
         lines += [

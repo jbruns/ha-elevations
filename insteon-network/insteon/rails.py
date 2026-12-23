@@ -4,7 +4,9 @@ A command that changes something only plans and prints unless it was given
 `--apply`. When it applies, it first takes the lock, so only one command (and
 so one Modem operation) runs at a time, then backs up each system it is about
 to change, and only then changes anything. Each write to a Device is then
-confirmed (`confirm_write`), so Pending Writes left on it are reported.
+confirmed (`confirm_write`), so Pending Writes left on it are reported. A
+Button level set over REST (`IoxClient.set_level`) is confirmed by reading
+`IoxClient.levels` back.
 
 What a backup holds:
 
