@@ -31,6 +31,7 @@ from collections.abc import AsyncIterator, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
+from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 import aiohttp
@@ -87,6 +88,10 @@ BATTERY_WINDOW = 240.0
 _JOIN_AS_CONTROLLER, _JOIN_AS_RESPONDER = 16, 32
 # AddGroup's NodeTypeFlag for a Scene.
 _SCENE_TYPE = 4
+# The Button settings `/rest/status` gives and `/rest/nodes/<addr>/cmd/<control>/<value>` sets:
+# On Level (0-255) and Ramp Rate (an index into Insteon's table). A Device that
+# holds no On Level ignores a local press's DON, so HA never sees the press.
+LEVELS = ("OL", "RR")
 # RestoreDeviceFromNode's flag: 0 restores everything, Scenes included.
 _RESTORE_ALL = 0
 # IoX's config files, which only root may read (iox-api.md §5).
@@ -314,6 +319,24 @@ class IoxClient:
         """Devices, Buttons, Scenes and non-Insteon nodes from `/rest/nodes`."""
         uuid = await self.uuid()
         return parse_nodes(await self.get("nodes"), uuid)
+
+    async def levels(self) -> dict[ButtonAddress, dict[str, int]]:
+        """Each Button's On Level and Ramp Rate (`LEVELS`) from `/rest/status`, leaving out the empty ones.
+
+        IoX gives a keypad's secondary Buttons, and Devices with no load, an
+        empty value.
+        """
+        found: dict[ButtonAddress, dict[str, int]] = {}
+        for node in _xml(await self.get("status"), "/rest/status").iter("node"):
+            button = ButtonAddress.try_parse(node.get("id", ""))
+            values = {
+                prop.get("id", ""): int(value)
+                for prop in node.iter("property")
+                if prop.get("id") in LEVELS and (value := (prop.get("value") or "").strip()).isdigit()
+            }
+            if button is not None and values:
+                found[button] = values
+        return found
 
     async def modem(self) -> Modem:
         """The Modem's address and firmware (`DeviceSpecific G_PLM_INFO`).
@@ -554,6 +577,16 @@ class IoxClient:
         operation and isn't waited on.
         """
         await self.soap("RenameNode", {"id": button.iox, "name": name})
+
+    async def set_level(self, button: ButtonAddress, control: str, value: int) -> None:
+        """Set a Button's On Level or Ramp Rate (`LEVELS`) with its REST command, as PyISY does.
+
+        A write, though a GET: only a command on the rails may call it. The
+        caller confirms it by reading `levels` again.
+        """
+        if control not in LEVELS:
+            raise ValueError(f"not a level: {control!r}")
+        await self.get(f"nodes/{quote(button.iox)}/cmd/{control}/{int(value)}")
 
     async def _write(
         self,

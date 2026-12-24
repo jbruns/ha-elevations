@@ -41,6 +41,9 @@ WRITES = frozenset(
 )
 # The REST calls that change IoX: a program's enable or disable.
 PROGRAM_ACTION = re.compile(r"programs/([0-9A-Fa-f]{1,4})/(enable|disable)")
+# ... and a Button's On Level or Ramp Rate command.
+LEVEL_COMMAND = re.compile(r"nodes/([0-9A-F ]+)/cmd/(OL|RR)/(\d+)")
+_REST_OK = '<?xml version="1.0" encoding="UTF-8"?><RestResponse succeeded="true"><status>200</status></RestResponse>'
 TOKEN = "example-token"
 # One clock both fakes stamp their writes with, so a test can tell which came first.
 _SEQUENCE = itertools.count()
@@ -111,7 +114,17 @@ class FakeIox:
     soap_calls: list[dict[str, Any]] = field(default_factory=list)
     gets: list[str] = field(default_factory=list)
     rest_writes: list[str] = field(default_factory=list)
-    """The REST calls that change IoX (`PROGRAM_ACTION`), in order."""
+    """The REST calls that change IoX (`PROGRAM_ACTION`, `LEVEL_COMMAND`), in order."""
+    levels: dict[str, dict[str, str]] = field(default_factory=dict)
+    """Each Button's On Level and Ramp Rate (`OL`, `RR`) as `/rest/status` gives them, by Button address as IoX
+    writes it. Empty by default."""
+    status_xml: str | None = None
+    """A `/rest/status` body to serve as is, such as the captured `status.xml`; by default it is built from
+    `levels`."""
+    stalled: set[str] = field(default_factory=set)
+    """REST commands (`cmd/OL`, `cmd/RR`) IoX never answers, so the client's own timeout fires."""
+    ignored_levels: set[str] = field(default_factory=set)
+    """Buttons whose OL and RR commands IoX answers as done but doesn't apply, as for a Device that missed them."""
     ignored_programs: set[str] = field(default_factory=set)
     """Program ids (`000A`) whose enable or disable IoX answers as done but does not apply."""
     addable: dict[str, str] = field(default_factory=dict)
@@ -130,6 +143,8 @@ class FakeIox:
     missed the write would."""
     replace_keeps_old: bool = False
     """ReplaceDevice answers 200 but changes nothing yet, as an IoX that wants a reboot first might."""
+    replace_takes_name: bool = True
+    """ReplaceDevice gives the new Device the old one's name. No source says whether IoX does (iox-api.md §3)."""
     _sockets: list[web.WebSocketResponse] = field(default_factory=list)
     _later: list[asyncio.Future[None]] = field(default_factory=list)
     _stop: asyncio.Event = field(default_factory=asyncio.Event)
@@ -146,8 +161,18 @@ class FakeIox:
         if action := PROGRAM_ACTION.fullmatch(path):
             self.rest_writes.append(path)
             return self._program_action(action[1], action[2] == "enable")
+        if command := LEVEL_COMMAND.fullmatch(path):
+            self.rest_writes.append(path)
+            if f"cmd/{command[2]}" in self.stalled:
+                await asyncio.sleep(3600)
+            if f"cmd/{command[2]}" in self.refuse:
+                return web.Response(status=500)
+            if command[1] not in self.ignored_levels:
+                self.levels.setdefault(command[1], {})[command[2]] = command[3]
+            return web.Response(text=_REST_OK, content_type="text/xml")
         body = {
             "nodes": self.nodes_xml,
+            "status": self.status_xml or self._status(),
             "config": self.config_xml,
             "programs": self.programs_xml,
             **{f"vars/{kind}/{n}": (FIXTURES / f"vars-{kind}-{n}.xml").read_text() for kind in ("definitions", "get") for n in (1, 2)},
@@ -165,10 +190,25 @@ class FakeIox:
         if program.get("folder") != "true" and program.get("id") not in self.ignored_programs:
             program.set("enabled", "true" if enabled else "false")
         self.programs_xml = ET.tostring(root, encoding="unicode")
-        return web.Response(
-            text='<?xml version="1.0" encoding="UTF-8"?><RestResponse succeeded="true"><status>200</status></RestResponse>',
-            content_type="text/xml",
+        return web.Response(text=_REST_OK, content_type="text/xml")
+
+    def _status(self) -> str:
+        """`/rest/status` in the shape of the captured `status.xml`: OL and RR from `levels`, empty (uom 0) for the
+        rest."""
+
+        def prop(control: str, value: str | None) -> str:
+            if value is None:
+                return f'<property id="{control}" value="" formatted=" " uom="0" />'
+            uom = "100" if control == "OL" else "25"
+            return f'<property id="{control}" value="{value}" formatted="{value}" uom="{uom}" name="" />'
+
+        nodes = "".join(
+            f'<node id="{address}">'
+            + "".join(prop(control, self.levels.get(address, {}).get(control)) for control in ("OL", "RR"))
+            + '<property id="ST" value="0" formatted="Off" uom="100" name="" /></node>'
+            for address in sorted(self.node_addresses())
         )
+        return f'<?xml version="1.0" encoding="UTF-8"?><nodes>{nodes}</nodes>'
 
     async def _subscribe(self, request: web.Request) -> web.StreamResponse:
         if not self._authorised(request):
@@ -315,14 +355,15 @@ class FakeIox:
                     node.find("name").text = params["name"]
         elif element == "ReplaceDevice" and not self.replace_keeps_old:
             # The old Device's Scenes move onto the new one, Button by Button,
-            # and the new Device takes the old one's name; the old one is gone.
+            # and the new Device takes the old one's name (`replace_takes_name`); the old one is gone.
             old, new = (params[key].rsplit(" ", 1)[0] + " " for key in ("node", "NewNode"))
             old_nodes = [n for n in root.findall("node") if (n.findtext("pnode") or "").startswith(old)]
             name = next((n.findtext("name") for n in old_nodes if n.findtext("address") == n.findtext("pnode")), "")
             for node in old_nodes:
                 root.remove(node)
             for node in root.findall("node"):
-                if node.findtext("address") == node.findtext("pnode") and (node.findtext("pnode") or "").startswith(new):
+                pnode = node.findtext("pnode") or ""
+                if self.replace_takes_name and node.findtext("address") == pnode and pnode.startswith(new):
                     node.find("name").text = name
             for members in root.iter("members"):
                 for link in members:
@@ -332,6 +373,14 @@ class FakeIox:
             if params["node"] not in self.keeps_links:
                 self.actual[params["node"]] = list(self.expected.get(params["node"], []))
         self.nodes_xml = ET.tostring(root, encoding="unicode")
+
+    def device_names(self) -> dict[str, str]:
+        """Each Device's name, by its primary Button's address as IoX writes it."""
+        return {
+            n.findtext("address", ""): n.findtext("name", "")
+            for n in ET.fromstring(self.nodes_xml).iter("node")
+            if n.findtext("address") == n.findtext("pnode")
+        }
 
     def node_addresses(self) -> frozenset[str]:
         """Every node address the fake Controller has now, as IoX writes it."""
@@ -520,6 +569,9 @@ class FakeHa:
     refuse: set[str] = field(default_factory=set)
     """Command types HA answers with an error."""
     controller: Callable[[], frozenset[str]] | None = None
+    controller_names: Callable[[], dict[str, str]] | None = None
+    """Each Device's IoX name by primary Button address; a reload names each isy994 HA device after it, as isy994
+    does."""
     """The node addresses the Controller has. When set, a reload works as isy994's does: it deletes each
     isy994 entity whose Button the Controller no longer has, and brings back a deleted one whose Button
     returned, with its old ID if that is free (HA's restore on re-add)."""
@@ -631,6 +683,12 @@ class FakeHa:
                 self.entities.append(entity)
         self.entities = [e for e in self.entities if e not in dropped]
         self.deleted += dropped
+        if self.controller_names is not None:
+            names = self.controller_names()
+            for device in self.devices:
+                for _, identifier in device.get("identifiers", []):
+                    if (address := identifier.removeprefix(f"{UUID}_")) in names:
+                        device["name"] = names[address]
 
     def _update_entity(self, message: dict[str, Any]) -> dict[str, Any]:
         """As HA's `config/entity_registry/update`: a new ID must keep its domain and be free.

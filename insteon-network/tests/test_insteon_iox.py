@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 from insteon_fakes import D2D_TAR, FakeEisySsh, FakeIox, MODEM, PASSWORD, SSH_PASSWORD, SSH_USER, SshEndpoint, USER, UUID
-from insteon_fakes import Rec, plm_record
+from insteon_fakes import FIXTURES, Rec, plm_record
 from insteon_fakes import eisy_ssh, fake_iox, fake_ssh, iox_url  # noqa: F401 (fixtures)
 
 from insteon.address import InsteonAddress, ButtonAddress
@@ -283,3 +283,44 @@ async def test_a_device_that_answers_too_slowly_is_unresponsive_and_the_read_is_
             await iox.device_links(ButtonAddress.parse("A B C 1"), timeout=0.3)
 
     assert fake_iox.soap_calls[-1]["params"]["command"] == "STOP"
+
+
+async def test_levels_are_each_buttons_on_level_and_ramp_rate_as_iox_holds_them(iox_url: str, fake_iox: FakeIox) -> None:
+    # The captured shape: a keypad's secondary Buttons, and Devices with no load, have an empty OL and RR (uom 0)
+    # or none; ERR and ST are other properties.
+    fake_iox.status_xml = (FIXTURES / "status.xml").read_text()
+    async with client(iox_url) as iox:
+        levels = await iox.levels()
+
+    assert levels == {
+        ButtonAddress.parse("AA BB CC 1"): {"OL": 140, "RR": 28},
+        ButtonAddress.parse("11 22 33 1"): {"OL": 255, "RR": 31},
+    }
+
+
+async def test_the_fake_controller_builds_levels_in_the_captured_shape(iox_url: str, fake_iox: FakeIox) -> None:
+    fake_iox.levels = {"AA BB CC 1": {"OL": "140", "RR": "28"}, "11 22 33 1": {"OL": "255", "RR": "31"}}
+    async with client(iox_url) as iox:
+        built = await iox.levels()
+    fake_iox.status_xml = (FIXTURES / "status.xml").read_text()
+    async with client(iox_url) as iox:
+        captured = await iox.levels()
+
+    assert built == captured
+
+
+async def test_setting_a_level_sends_the_buttons_command_and_iox_then_holds_it(iox_url: str, fake_iox: FakeIox) -> None:
+    async with client(iox_url) as iox:
+        await iox.set_level(ButtonAddress.parse("AA BB CC 1"), "OL", 102)
+        await iox.set_level(ButtonAddress.parse("AA BB CC 1"), "RR", 31)
+        levels = await iox.levels()
+
+    assert fake_iox.writes() == [("REST nodes/AA BB CC 1/cmd/OL/102", {}), ("REST nodes/AA BB CC 1/cmd/RR/31", {})]
+    assert levels[ButtonAddress.parse("AA BB CC 1")] == {"OL": 102, "RR": 31}
+
+
+async def test_a_level_iox_refuses_is_an_error(iox_url: str, fake_iox: FakeIox) -> None:
+    fake_iox.refuse.add("cmd/OL")
+    async with client(iox_url) as iox:
+        with pytest.raises(IoxError, match="cmd/OL"):
+            await iox.set_level(ButtonAddress.parse("AA BB CC 1"), "OL", 102)

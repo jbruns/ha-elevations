@@ -91,6 +91,15 @@ class RefsReport:
     in_repo: tuple[RepoReference, ...]
     repo: Path
 
+    @property
+    def referenced(self) -> tuple[str, ...]:
+        """The entity IDs something names: in HA, a dashboard, an overlay token or the repo."""
+        named = {token.entity_id for token in self.tokens} | {ref.entity_id for ref in self.in_repo}
+        return tuple(
+            entity.entity_id for entity in self.entities
+            if self.related.get(entity.entity_id) or self.dashboards.get(entity.entity_id) or entity.entity_id in named
+        )
+
 
 async def refs(iox: IoxClient, ha: HaClient, name: str, *, repo: Path) -> RefsReport:
     network = await iox.network()
