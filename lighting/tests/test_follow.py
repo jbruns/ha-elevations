@@ -6,7 +6,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from testing.automations import async_setup_automations, blueprint_automation
-from testing.lights import Lights, SettableLight, SettableSwitch
+from testing.lights import KeypadLights, Lights, SettableLight, SettableSwitch
 
 BLUEPRINT = "lighting/blueprints/automation/lighting_follow.yaml"
 
@@ -85,3 +85,49 @@ async def test_a_light_leader_ignores_brightness_when_disabled(
     await follow.light_leader(False)
 
     assert follow.calls == [("turn_on", {}), ("turn_on", {}), ("turn_off", {})]
+
+
+async def test_an_attribute_change_alone_does_not_switch_the_follower(
+    hass: HomeAssistant, keypad_lights: KeypadLights
+) -> None:
+    # An isy994 Scene switch going off reports group_all_on: off first, while
+    # its state is still on. That must not turn the Follower back on.
+    scene, follower = keypad_lights.keypad_sync_scene, keypad_lights.light
+    await async_setup_automations(
+        hass,
+        [
+            blueprint_automation(
+                BLUEPRINT,
+                {"leader": scene.entity_id, "follower": follower.entity_id},
+                alias="Follow",
+            )
+        ],
+    )
+    await scene.set(on=True)
+    await hass.async_block_till_done()
+    follower.calls.clear()
+
+    await scene.set(on=True, all_on=False)
+    await hass.async_block_till_done()
+    await scene.set(on=False)
+    await hass.async_block_till_done()
+
+    assert follower.calls == [("turn_off", {})]
+
+
+async def test_a_leader_coming_back_from_unavailable_does_not_switch_the_follower(
+    hass: HomeAssistant, lights: Lights
+) -> None:
+    # A restart or reload brings the Leader back from unavailable; the Follower
+    # keeps its own state rather than copying a Leader that may be stale.
+    follow = Follow(hass, lights)
+    await follow.start(lights.leader_light)
+
+    await lights.leader_light.set(on=True, available=False)
+    await hass.async_block_till_done()
+    await follow.light_leader(True)
+    await lights.leader_light.set(on=None)
+    await hass.async_block_till_done()
+    await follow.light_leader(False)
+
+    assert follow.calls == []

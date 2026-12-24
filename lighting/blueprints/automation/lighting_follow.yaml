@@ -41,6 +41,19 @@ triggers:
   - trigger: state
     entity_id: !input leader
 
+# Only a change of state or brightness counts. Other attributes, such as an
+# isy994 Scene switch's group_all_on, can change before the state does.
+# A Leader coming back from unavailable or unknown (a restart or reload) is
+# ignored. not_from on the trigger would also drop brightness-only changes.
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.to_state is not none
+         and trigger.from_state.state not in ['unavailable', 'unknown']
+         and (trigger.from_state.state != trigger.to_state.state
+              or trigger.from_state.attributes.get('brightness')
+                 != trigger.to_state.attributes.get('brightness')) }}
+
 variables:
   leader: !input leader
   follower: !input follower

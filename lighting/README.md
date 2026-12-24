@@ -18,6 +18,8 @@ Home Assistant imports these blueprints by URL, so they take every entity and ev
 - When **Copy brightness** is enabled and the Leader is a light with brightness, the Follower turns on at the Leader's brightness and follows later brightness changes.
 - When **Copy brightness** is disabled, brightness changes still turn the Follower on, but no brightness value is sent.
 - A switch Leader never sends brightness.
+- Only a change of the Leader's state or brightness counts. A change of any other attribute sends nothing, because some Leaders change one just before their state: an isy994 Scene switch going off reports `group_all_on: off` while it is still on, which would otherwise turn the Follower back on for a moment.
+- Changes from `unavailable` or `unknown` are ignored, so a restart or a reload of the Leader's integration doesn't switch the Follower to a Leader state that may be stale.
 
 ### Set up
 
