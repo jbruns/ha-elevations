@@ -80,12 +80,12 @@ def repo(tmp_path: Path) -> Path:
 
 async def run(
     iox_url: str, ha_url: str, ssh: SshEndpoint, tmp_path: Path, repo: Path, old: str = "AA.BB.CC", new: str = "7A.7B.7C",
-    *, apply: bool, answers: list[str] | None = None, **options: Any,
+    *, apply: bool, answers: list[str] | None = None, iox_timeout: float = 30, **options: Any,
 ) -> ReplaceResult:
     files = IoxFiles("127.0.0.1", SSH_USER, SSH_PASSWORD, port=ssh.port, known_hosts=ssh.known_hosts)
     rails = Rails(apply=apply, lock_path=tmp_path / "insteon.lock", backup_root=tmp_path / "insteon-backups")
     replies = list(answers or [])
-    async with IoxClient(iox_url, USER, PASSWORD) as iox, HaClient(ha_url, TOKEN) as ha:
+    async with IoxClient(iox_url, USER, PASSWORD, timeout=iox_timeout) as iox, HaClient(ha_url, TOKEN) as ha:
         return await replace(
             iox, ha, rails, IoxBackup(files, tmp_path / "eisy" / "backups"), old, new, repo=repo,
             prompt=lambda message: replies.pop(0) if replies else "", **options,
@@ -521,11 +521,13 @@ async def test_a_level_iox_refuses_is_reported_and_the_replace_still_finishes(
 async def test_levels_and_name_are_carried_even_when_the_buttons_dont_match(
     iox_url: str, ha_url: str, eisy_ssh: SshEndpoint, fake_iox: FakeIox, keypad: FakeHa, tmp_path: Path, repo: Path
 ) -> None:
+    fake_iox.replace_takes_name = False
     fake_iox.levels["AA BB CC 1"] = {"OL": "140"}
 
     await run(iox_url, ha_url, eisy_ssh, tmp_path, repo, apply=True)
 
     assert keypad.writes() == []
+    assert ("RenameNode", {"id": "7A 7B 7C 1", "name": "Example Dimmer"}) in fake_iox.writes()
     assert fake_iox.levels["7A 7B 7C 1"] == {"OL": "140"}
 
 
@@ -578,3 +580,31 @@ async def test_a_level_iox_answers_but_does_not_hold_is_reported_once(
 
     assert result.not_carried == ["7A.7B.7C 1 On Level 140: IoX holds nothing; set it in eisy-ui"]
     assert not [carried for carried in result.carried if "On Level" in carried]
+
+
+async def test_a_level_iox_does_not_answer_is_reported_and_the_others_still_set(
+    iox_url: str, ha_url: str, eisy_ssh: SshEndpoint, fake_iox: FakeIox, replaceable: FakeHa, tmp_path: Path, repo: Path
+) -> None:
+    fake_iox.levels["AA BB CC 1"] = {"OL": "140", "RR": "28"}
+    fake_iox.stalled.add("cmd/OL")
+
+    result = await run(iox_url, ha_url, eisy_ssh, tmp_path, repo, apply=True, iox_timeout=0.5)
+
+    assert result.finished
+    assert result.not_carried == ["7A.7B.7C 1 On Level 140 (IoX did not answer in time); set it in eisy-ui"]
+    assert "set 7A.7B.7C 1 Ramp Rate to 28" in result.carried
+    assert entity(replaceable, "light.example_dimmer")["unique_id"] == f"{UUID}_7A 7B 7C 1"
+
+
+async def test_the_new_ha_device_keeps_the_name_ha_gave_it_from_the_iox_rename(
+    iox_url: str, ha_url: str, eisy_ssh: SshEndpoint, fake_iox: FakeIox, replaceable: FakeHa, tmp_path: Path, repo: Path
+) -> None:
+    # isy994 names an HA device after its IoX name on reload, so no name of the Administrator's is pinned on it.
+    fake_iox.replace_takes_name = False
+    next(d for d in replaceable.devices if d["id"] == "dimmer").update(name="Example Dimmer", name_by_user=None)
+    replaceable.controller_names = fake_iox.device_names
+
+    await run(iox_url, ha_url, eisy_ssh, tmp_path, repo, apply=True)
+
+    device = next(d for d in replaceable.devices if d["id"] == "new-dimmer")
+    assert (device["name"], device["name_by_user"], device["area_id"]) == ("Example Dimmer", None, "hall")

@@ -296,18 +296,18 @@ async def replace(
 async def _carry_on_iox(
     iox: IoxClient, plan: ReplacePlan, result: ReplaceResult, network: Network, progress: Callable[[str], None]
 ) -> None:
-    """Give NEW OLD's IoX name and Button levels, unless IoX's Replace did. What IoX refuses is reported.
+    """Give NEW OLD's IoX name and Button levels, unless IoX's Replace did.
 
-    A timeout is reported too: IoX's Replace has run, so HA must still be Reconciled.
+    What IoX refuses, or doesn't answer in time, is reported, and the command
+    goes on: IoX's Replace has run, so HA must still be Reconciled.
     """
-    try:
-        await _carry_name(iox, plan, result, network.device(plan.new.address) or plan.new, progress)
-    except TimeoutError:
-        result.not_carried.append(f"IoX did not answer the rename to {plan.name!r}; rename it in eisy-ui")
-    try:
-        await _carry_levels(iox, plan, result, progress)
-    except (IoxError, TimeoutError) as error:
-        result.not_carried.append(f"the Button levels: {error or 'IoX did not answer'}; check them in eisy-ui")
+    await _carry_name(iox, plan, result, network.device(plan.new.address) or plan.new, progress)
+    await _carry_levels(iox, plan, result, progress)
+
+
+def _why(error: IoxError | TimeoutError) -> str:
+    """What went wrong, for a report: a timeout usually carries no message."""
+    return str(error) or "IoX did not answer in time"
 
 
 async def _carry_name(
@@ -321,8 +321,8 @@ async def _carry_name(
     progress(f"Renaming {new.label} to {plan.name!r} in IoX")
     try:
         await iox.rename_node(new.primary, plan.name)
-    except IoxError as error:
-        result.not_carried.append(f"IoX did not rename it to {plan.name!r} ({error}); rename it in eisy-ui")
+    except (IoxError, TimeoutError) as error:
+        result.not_carried.append(f"IoX did not rename it to {plan.name!r} ({_why(error)}); rename it in eisy-ui")
     else:
         result.carried.append(f"renamed it to {plan.name!r} in IoX")
 
@@ -333,7 +333,11 @@ async def _carry_levels(
     """Set each level NEW's Button doesn't hold yet, then read them back until IoX holds them all, or `LEVEL_SETTLE`."""
     if not plan.levels:
         return
-    held = await iox.levels()
+    try:
+        held = await iox.levels()
+    except (IoxError, TimeoutError) as error:
+        result.not_carried.append(f"the Button levels ({_why(error)}); set them in eisy-ui")
+        return
     sent = []
     for carry in plan.levels:
         if carry.held_in(held) == carry.value:
@@ -342,16 +346,22 @@ async def _carry_levels(
         progress(f"Setting {carry} to {carry.value}")
         try:
             await iox.set_level(carry.button, carry.control, carry.value)
-        except IoxError as error:
-            result.not_carried.append(f"{carry} {carry.value} ({error}); set it in eisy-ui")
+        except (IoxError, TimeoutError) as error:
+            result.not_carried.append(f"{carry} {carry.value} ({_why(error)}); set it in eisy-ui")
             continue
         sent.append(carry)
+    if not sent:
+        return
     # IoX may show a level only once the Device has answered, and can answer a command the Device missed.
     deadline = asyncio.get_running_loop().time() + LEVEL_SETTLE
-    held = await iox.levels()
-    while any(carry.held_in(held) != carry.value for carry in sent) and asyncio.get_running_loop().time() < deadline:
-        await asyncio.sleep(1)
+    try:
         held = await iox.levels()
+        while any(c.held_in(held) != c.value for c in sent) and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(1)
+            held = await iox.levels()
+    except (IoxError, TimeoutError) as error:
+        result.not_carried += [f"{c} {c.value}: sent, but not read back ({_why(error)}); check it in eisy-ui" for c in sent]
+        return
     for carry in sent:
         if (now := carry.held_in(held)) == carry.value:
             result.carried.append(f"set {carry} to {carry.value}")

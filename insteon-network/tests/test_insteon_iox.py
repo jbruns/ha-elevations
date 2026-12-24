@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 from insteon_fakes import D2D_TAR, FakeEisySsh, FakeIox, MODEM, PASSWORD, SSH_PASSWORD, SSH_USER, SshEndpoint, USER, UUID
-from insteon_fakes import Rec, plm_record
+from insteon_fakes import FIXTURES, Rec, plm_record
 from insteon_fakes import eisy_ssh, fake_iox, fake_ssh, iox_url  # noqa: F401 (fixtures)
 
 from insteon.address import InsteonAddress, ButtonAddress
@@ -286,13 +286,27 @@ async def test_a_device_that_answers_too_slowly_is_unresponsive_and_the_read_is_
 
 
 async def test_levels_are_each_buttons_on_level_and_ramp_rate_as_iox_holds_them(iox_url: str, fake_iox: FakeIox) -> None:
-    # Live, IoX 6.0.5's /rest/status gives a keypad's secondary Buttons an empty OL and RR (uom 0).
-    fake_iox.levels["AA BB CC 1"] = {"OL": "140", "RR": "28"}
+    # The captured shape: a keypad's secondary Buttons, and Devices with no load, have an empty OL and RR (uom 0)
+    # or none; ERR and ST are other properties.
+    fake_iox.status_xml = (FIXTURES / "status.xml").read_text()
     async with client(iox_url) as iox:
         levels = await iox.levels()
 
-    assert levels[ButtonAddress.parse("AA BB CC 1")] == {"OL": 140, "RR": 28}
-    assert ButtonAddress.parse("11 22 33 3") not in levels
+    assert levels == {
+        ButtonAddress.parse("AA BB CC 1"): {"OL": 140, "RR": 28},
+        ButtonAddress.parse("11 22 33 1"): {"OL": 255, "RR": 31},
+    }
+
+
+async def test_the_fake_controller_builds_levels_in_the_captured_shape(iox_url: str, fake_iox: FakeIox) -> None:
+    fake_iox.levels = {"AA BB CC 1": {"OL": "140", "RR": "28"}, "11 22 33 1": {"OL": "255", "RR": "31"}}
+    async with client(iox_url) as iox:
+        built = await iox.levels()
+    fake_iox.status_xml = (FIXTURES / "status.xml").read_text()
+    async with client(iox_url) as iox:
+        captured = await iox.levels()
+
+    assert built == captured
 
 
 async def test_setting_a_level_sends_the_buttons_command_and_iox_then_holds_it(iox_url: str, fake_iox: FakeIox) -> None:
